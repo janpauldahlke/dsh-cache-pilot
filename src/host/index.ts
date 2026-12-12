@@ -413,7 +413,20 @@ export function apply(ctx: Context, rawConfig?: Record<string, unknown>): void {
       onWarn: (msg) => tracker.record('llm/stream', msg),
     })
 
-    const disposeStream = innerCtx.on('llm/stream', streamHandler, { global: true })
+    const disposeStream = innerCtx.on(
+      'llm/stream',
+      function handleCachePilotStream(
+        this: LlmService | undefined,
+        options: GenerateOptionsLike,
+        next: () => AsyncIterable<unknown>,
+      ) {
+        if (store.getSettings().uiMode === 'off') {
+          return next()
+        }
+        return streamHandler.call(this, options, next)
+      },
+      { global: true },
+    )
     innerCtx.effect(() => disposeStream, `${PLUGIN_NAME}: llm/stream`)
   })
 
@@ -423,6 +436,7 @@ export function apply(ctx: Context, rawConfig?: Record<string, unknown>): void {
     'session/event',
     (arg1: unknown, arg2?: unknown) => {
       try {
+        if (store.getSettings().uiMode === 'off') return
         const parsed = extractUsageFromEvent(arg1, arg2, lastKnownRoutes)
         if (!parsed) return
 
@@ -517,6 +531,7 @@ export function apply(ctx: Context, rawConfig?: Record<string, unknown>): void {
   // 4. Passive background OpenRouter /models pricing sync (fail-open, 6h cache)
   if (process.env.DSH_CACHE_PILOT_NO_AUTO_SYNC !== '1') {
     const timer = setTimeout(() => {
+      if (store.getSettings().uiMode === 'off') return
       void syncOpenRouterPricing({ store, force: false, tracker })
     }, 150)
     timer.unref?.()

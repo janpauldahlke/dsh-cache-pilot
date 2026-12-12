@@ -262,6 +262,7 @@ export function CockpitPane({ sessionId }: CockpitPaneProps): React.JSX.Element 
             <option value="full">{t.actions.modeFull}</option>
             <option value="pill">{t.actions.modePill}</option>
             <option value="headless">{t.actions.modeHeadless}</option>
+            <option value="off">{t.actions.modeOff}</option>
           </select>
         </label>
       </section>

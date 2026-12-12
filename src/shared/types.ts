@@ -1,7 +1,7 @@
 export const PLUGIN_NAME = 'dsh-cache-pilot' as const
 export const PLUGIN_VERSION = '0.1.1' as const
 
-export type UiMode = 'full' | 'pill' | 'headless'
+export type UiMode = 'off' | 'headless' | 'pill' | 'full'
 export type CompactionPolicy = 'smart-auto' | 'local-first' | 'pinned'
 export type ControlMode = 'manual' | 'auto'
 export type WarmthState = 'green' | 'amber' | 'red' | 'blue'
@@ -154,6 +154,7 @@ export interface CachePilotHealthDto {
   readonly plugin: typeof PLUGIN_NAME
   readonly version: typeof PLUGIN_VERSION
   readonly uiMode: UiMode
+  readonly enabled: boolean
   readonly pricingSource: PricingSource
   readonly pricingUpdatedAt: string | null
   readonly activeSessions: number

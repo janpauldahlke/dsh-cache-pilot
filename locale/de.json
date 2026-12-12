@@ -66,6 +66,7 @@
     "uiMode": "UI-Modus",
     "modeFull": "Voll-Cockpit",
     "modePill": "Nur Pill",
-    "modeHeadless": "Headless (Leise)"
+    "modeHeadless": "Headless (Leise)",
+    "modeOff": "Aus"
   }
 }

@@ -33,7 +33,7 @@ export function CacheWarmthPill({ onOpen, sessionId }: CacheWarmthPillProps): Re
   const { state, nowMs } = useCachePilot(sessionId, { tickMs: 5_000 })
 
   if (!state) return null
-  if (state.settings.uiMode === 'headless') return null
+  if (state.settings.uiMode === 'headless' || state.settings.uiMode === 'off') return null
 
   const { warmth, activeSession, rollingWeekendUsd, settings } = state
   const liveIdleSec =

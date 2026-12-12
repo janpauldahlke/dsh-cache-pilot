@@ -5,7 +5,7 @@ import type {
   UiMode,
 } from '../shared/types.ts'
 
-export const UI_MODES: readonly UiMode[] = ['full', 'pill', 'headless']
+export const UI_MODES: readonly UiMode[] = ['off', 'headless', 'pill', 'full']
 export const COMPACTION_POLICIES: readonly CompactionPolicy[] = ['smart-auto', 'local-first', 'pinned']
 export const CONTROL_MODES: readonly ControlMode[] = ['manual', 'auto']
 

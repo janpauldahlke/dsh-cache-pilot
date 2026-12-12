@@ -42,6 +42,10 @@ describe('config', () => {
     assert.equal(ok.controlMode, 'auto')
     assert.equal(ok.coherenceBias, 0.75)
 
+    const off = validateSettingsPatch(DEFAULT_SETTINGS, { uiMode: 'off' })
+    assert.equal(off.uiMode, 'off')
+    assert.equal(resolveSettings({ uiMode: 'off' }).uiMode, 'off')
+
     assert.throws(
       () => validateSettingsPatch(DEFAULT_SETTINGS, { uiMode: 'bogus' }),
       ConfigValidationError,

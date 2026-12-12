@@ -48,11 +48,13 @@ export function registerCachePilotRoutes(
     const errSnap = deps.tracker.snapshot()
     const cache = deps.store.getPricingCache()
     const hasLive = Object.keys(cache.models).length > 0
+    const uiMode = deps.store.getSettings().uiMode
     const dto: CachePilotHealthDto = {
       ok: true,
       plugin: PLUGIN_NAME,
       version: PLUGIN_VERSION,
-      uiMode: deps.store.getSettings().uiMode,
+      uiMode,
+      enabled: uiMode !== 'off',
       pricingSource: hasLive ? 'live' : 'fallback',
       pricingUpdatedAt: cache.updatedAt,
       activeSessions: deps.store.getSessionCount(),
