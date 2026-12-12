@@ -47,7 +47,7 @@ export function CockpitPane({ sessionId }: CockpitPaneProps): React.JSX.Element 
     )
   }
 
-  const { settings, activeSession, warmth, rollingWeekendUsd, optimum, callableModels, missingRecommendations } = state
+  const { settings, activeSession, warmth, rollingWeekendUsd, ema, optimum, callableModels, missingRecommendations } = state
   const weekendPct = Math.min(100, Math.round((rollingWeekendUsd / Math.max(1, settings.weekendBudgetUsd)) * 100))
 
   const selectStyle: React.CSSProperties = {
@@ -181,6 +181,12 @@ export function CockpitPane({ sessionId }: CockpitPaneProps): React.JSX.Element 
         <div>
           <strong style={{ fontSize: 12.5 }}>{t.router.title}</strong>
           <div style={{ fontSize: 10.5, opacity: 0.7 }}>{t.router.thinkingPinned}</div>
+          {ema.compactionDurationSec != null && (
+            <div style={{ fontSize: 10.5, opacity: 0.78, marginTop: 2, fontVariantNumeric: 'tabular-nums' }}>
+              {t.router.compactionSpeed}: ~{ema.compactionDurationSec.toFixed(1)}s
+              {ema.compactionTokPerSec != null ? ` (${Math.round(ema.compactionTokPerSec)} tok/s)` : ''}
+            </div>
+          )}
         </div>
 
         <label style={{ fontSize: 11.5 }}>

@@ -1,5 +1,5 @@
 export const PLUGIN_NAME = 'dsh-cache-pilot' as const
-export const PLUGIN_VERSION = '0.1.0' as const
+export const PLUGIN_VERSION = '0.1.1' as const
 
 export type UiMode = 'full' | 'pill' | 'headless'
 export type CompactionPolicy = 'smart-auto' | 'local-first' | 'pinned'
@@ -66,6 +66,8 @@ export interface EmaStats {
   readonly pauseProbability: number
   readonly outputTokensPerStep: number
   readonly compactionOutputTokens: number
+  readonly compactionDurationSec: number | null
+  readonly compactionTokPerSec: number | null
   readonly ttlSec: number
   readonly lastUpdatedAt: string | null
 }

@@ -372,12 +372,18 @@ export function apply(ctx: Context, rawConfig?: Record<string, unknown>): void {
   }
 
   // 1. Optional `llm` service + global `llm/stream` Smart Compaction Router
+  const compactionStartedAt = new Map<string, number>()
+
   withOptionalService<LlmService>(ctx, 'llm', (innerCtx, svc) => {
     llmSvc = svc
     void refreshCallableModels()
 
     const streamHandler = createCompactionRouterHandler({
       resolveRoute: (options: GenerateOptionsLike) => {
+        if (options.purpose === 'compaction') {
+          const sid = typeof options.sessionId === 'string' && options.sessionId ? options.sessionId : '__latest__'
+          compactionStartedAt.set(sid, Date.now())
+        }
         const settings = store.getSettings()
         const session = store.getActiveSession(
           typeof options.sessionId === 'string' ? options.sessionId : null,
@@ -478,10 +484,16 @@ export function apply(ctx: Context, rawConfig?: Record<string, unknown>): void {
           })
           store.setEma(nextEma)
         } else if (parsed.outputTokens > 0) {
+          const startedAt =
+            compactionStartedAt.get(parsed.sessionId) ?? compactionStartedAt.get('__latest__') ?? null
+          compactionStartedAt.delete(parsed.sessionId)
+          compactionStartedAt.delete('__latest__')
+          const durationSec = startedAt != null ? Math.max(0.1, (nowMs - startedAt) / 1000) : null
           const nextEma = updateCompactionOutputEma(
             store.getEma(),
             parsed.outputTokens,
             new Date(nowMs).toISOString(),
+            durationSec,
           )
           store.setEma(nextEma)
         }

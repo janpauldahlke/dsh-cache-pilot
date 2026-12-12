@@ -98,7 +98,8 @@ export function computeOptimum(input: ComputeOptimumInput): OptimumResult {
   const pPause = clamp(ema.pauseProbability, 0.002, 0.5)
   const delta = Math.max(250, ema.deltaTokensPerStep)
 
-  // Representative compaction cost (evaluated at 160k nominal midpoint, floored at $0.005 for numerical stability)
+  // Representative compaction cost (evaluated at 160k nominal midpoint; $0.03 implicit floor
+  // reflects non-zero latency & coherence cost even when compacting on a $0 local GPU)
   const nominalCtx = clamp(160_000, minThreshold, maxThreshold)
   const warmCost = estimateCompactionCallCost(
     nominalCtx,
@@ -114,7 +115,7 @@ export function computeOptimum(input: ComputeOptimumInput): OptimumResult {
     false,
     ema.compactionOutputTokens,
   )
-  const blendedCompactCost = Math.max(0.005, warmCost * (1 - pPause) + coldCost * pPause)
+  const blendedCompactCost = Math.max(0.03, warmCost * (1 - pPause) + coldCost * pPause)
 
   const denom = 0.5 * (pCacheRead + pPause * pIn)
   const rawDelta = denom > 0 ? Math.sqrt((delta * blendedCompactCost) / denom) : 140_000

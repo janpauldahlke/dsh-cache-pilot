@@ -44,6 +44,7 @@
   "router": {
     "title": "Smart Compaction Router",
     "thinkingPinned": "Thinking pinned low on compaction",
+    "compactionSpeed": "Compaction speed",
     "policy": "Routing Policy",
     "smartAuto": "Smart Auto (warm self → cold cheap)",
     "localFirst": "Local-First ($0 GPU → cloud spillover)",

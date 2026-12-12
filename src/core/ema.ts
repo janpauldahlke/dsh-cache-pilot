@@ -6,6 +6,8 @@ export const DEFAULT_EMA_PRIORS: EmaStats = Object.freeze({
   pauseProbability: 0.04,
   outputTokensPerStep: 1_200,
   compactionOutputTokens: 3_500,
+  compactionDurationSec: null,
+  compactionTokPerSec: null,
   ttlSec: 300,
   lastUpdatedAt: null,
 })
@@ -57,26 +59,47 @@ export function updateEmaStats(prev: EmaStats, obs: StepObservation): EmaStats {
     pauseProbability: Math.round((prev.pauseProbability * (1 - alpha) + pauseSample * alpha) * 10_000) / 10_000,
     outputTokensPerStep: Math.round(prev.outputTokensPerStep * (1 - alpha) + output * alpha),
     compactionOutputTokens: prev.compactionOutputTokens,
+    compactionDurationSec: prev.compactionDurationSec,
+    compactionTokPerSec: prev.compactionTokPerSec,
     ttlSec: Math.round(ttlSec),
     lastUpdatedAt: obs.nowIso ?? new Date().toISOString(),
   }
 }
 
 /**
- * Updates observed compaction summary output length via EMA whenever a compaction call completes,
- * so editorial / curriculum / deep-code consumers self-calibrate automatically.
+ * Updates observed compaction summary output length and wall-clock speed via EMA
+ * whenever a compaction call completes (works identically for OpenRouter & local GPUs).
  */
 export function updateCompactionOutputEma(
   prev: EmaStats,
   compactionOutputTokens: number,
   nowIso?: string,
+  durationSec?: number | null,
 ): EmaStats {
   if (!Number.isFinite(compactionOutputTokens) || compactionOutputTokens <= 0) return prev
   const alpha = 0.25
-  const clamped = clamp(compactionOutputTokens, 800, 24_000)
+  const clampedOut = clamp(compactionOutputTokens, 800, 24_000)
+
+  let nextDuration = prev.compactionDurationSec
+  let nextTps = prev.compactionTokPerSec
+  if (typeof durationSec === 'number' && Number.isFinite(durationSec) && durationSec >= 0.1) {
+    const clampedDur = clamp(durationSec, 0.5, 300)
+    const sampleTps = clamp(compactionOutputTokens / clampedDur, 1, 2_000)
+    nextDuration =
+      prev.compactionDurationSec == null
+        ? Math.round(clampedDur * 10) / 10
+        : Math.round((prev.compactionDurationSec * (1 - alpha) + clampedDur * alpha) * 10) / 10
+    nextTps =
+      prev.compactionTokPerSec == null
+        ? Math.round(sampleTps * 10) / 10
+        : Math.round((prev.compactionTokPerSec * (1 - alpha) + sampleTps * alpha) * 10) / 10
+  }
+
   return {
     ...prev,
-    compactionOutputTokens: Math.round(prev.compactionOutputTokens * (1 - alpha) + clamped * alpha),
+    compactionOutputTokens: Math.round(prev.compactionOutputTokens * (1 - alpha) + clampedOut * alpha),
+    compactionDurationSec: nextDuration,
+    compactionTokPerSec: nextTps,
     lastUpdatedAt: nowIso ?? new Date().toISOString(),
   }
 }
@@ -105,6 +128,14 @@ export function resolveEmaStats(raw?: Partial<EmaStats> | null): EmaStats {
       typeof raw.compactionOutputTokens === 'number' && Number.isFinite(raw.compactionOutputTokens) && raw.compactionOutputTokens > 0
         ? clamp(Math.round(raw.compactionOutputTokens), 800, 24_000)
         : DEFAULT_EMA_PRIORS.compactionOutputTokens,
+    compactionDurationSec:
+      typeof raw.compactionDurationSec === 'number' && Number.isFinite(raw.compactionDurationSec) && raw.compactionDurationSec > 0
+        ? Math.round(clamp(raw.compactionDurationSec, 0.5, 300) * 10) / 10
+        : null,
+    compactionTokPerSec:
+      typeof raw.compactionTokPerSec === 'number' && Number.isFinite(raw.compactionTokPerSec) && raw.compactionTokPerSec > 0
+        ? Math.round(clamp(raw.compactionTokPerSec, 1, 2_000) * 10) / 10
+        : null,
     ttlSec:
       typeof raw.ttlSec === 'number' && Number.isFinite(raw.ttlSec) && raw.ttlSec > 0
         ? clamp(Math.round(raw.ttlSec), 120, 900)

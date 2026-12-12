@@ -16,6 +16,7 @@ import {
   parseOpenRouterModelsPayload,
   resolveModelPricing,
   resolveSettings,
+  updateCompactionOutputEma,
   updateEmaStats,
   validateSettingsPatch,
 } from '../lib/core.mjs'
@@ -144,6 +145,10 @@ describe('ema & optimum EOQ', () => {
       wasColdPause: true,
     })
     assert.ok(afterOutlier.deltaTokensPerStep < 30_000)
+
+    const withCompactSpeed = updateCompactionOutputEma(afterOutlier, 2_400, '2026-12-12T02:05:00.000Z', 12)
+    assert.equal(withCompactSpeed.compactionDurationSec, 12)
+    assert.equal(withCompactSpeed.compactionTokPerSec, 200)
   })
 
   it('computes closed-form EOQ optimum and responds monotonically to Coherence Bias', () => {
