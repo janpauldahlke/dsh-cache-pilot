@@ -14,6 +14,7 @@ import {
   findMissingRecommendations,
   isLocalProvider,
   parseOpenRouterModelsPayload,
+  pickLowestReasoningEffort,
   resolveModelPricing,
   resolveSettings,
   updateCompactionOutputEma,
@@ -269,6 +270,7 @@ describe('smart compaction router', () => {
       contextWindow: 262_144,
       isLocal: false,
       tier: 'standard',
+      reasoningEfforts: ['low', 'medium', 'high'],
     },
     {
       id: 'llama-local:qwen4-35b-a3b',
@@ -386,5 +388,211 @@ describe('smart compaction router', () => {
     assert.equal('thinking' in dispatched[0], false)
     assert.equal(frozen.model, 'google/gemini-4-neon:floor')
     assert.equal(frozen.reasoningEffort, 'high')
+  })
+
+  it('picks lowest supported reasoning effort (preferring off/none) and omits effort on non-reasoning models', () => {
+    assert.equal(pickLowestReasoningEffort([]), null)
+    assert.equal(pickLowestReasoningEffort(['off', 'low', 'medium', 'high']), 'off')
+    assert.equal(pickLowestReasoningEffort(['none', 'low', 'medium']), 'none')
+    assert.equal(pickLowestReasoningEffort(['minimal', 'low', 'high']), 'minimal')
+    assert.equal(pickLowestReasoningEffort(['low', 'medium', 'high']), 'low')
+    assert.equal(pickLowestReasoningEffort(['medium', 'high']), 'medium')
+  })
+
+  it('never injects reasoningEffort on non-reasoning models (e.g. pauline-compact) and pins off when supported', () => {
+    const models = [
+      {
+        id: 'pauline-compact:qwen3.6:27b',
+        provider: 'pauline-compact',
+        model: 'qwen3.6:27b',
+        label: 'Qwen 3.8 27B compact',
+        contextWindow: 116_072,
+        isLocal: false,
+        tier: 'standard',
+        reasoningEfforts: [],
+      },
+      {
+        id: 'pauline:qwen3.6:27b',
+        provider: 'pauline',
+        model: 'qwen3.6:27b',
+        label: 'Qwen 3.8 27B',
+        contextWindow: 131_072,
+        isLocal: false,
+        tier: 'standard',
+        reasoningEfforts: ['off', 'low', 'medium', 'high'],
+      },
+    ]
+    const settings = {
+      policy: 'smart-auto',
+      normalModelId: '',
+      compactionModelId: '',
+      localModelId: '',
+      localContextBudgetTokens: 64_000,
+    }
+
+    // 1. Non-reasoning compaction model with no reasoningEffort -> pure passthrough (no re-dispatch, no 'low' injected)
+    const dispatched1 = []
+    let nextCalls1 = 0
+    const runtime1 = {
+      stream(opts) {
+        dispatched1.push(opts)
+        return (async function* () {})()
+      },
+    }
+    const handler1 = createCompactionRouterHandler({
+      resolveRoute: (opts) =>
+        decideCompactionRoute({
+          options: opts,
+          warmthState: 'green',
+          estimatedContextTokens: 90_000,
+          settings,
+          callableModels: models,
+        }),
+      getRuntime: () => runtime1,
+    })
+
+    const compactCall = Object.freeze({
+      purpose: 'compaction',
+      provider: 'pauline-compact',
+      model: 'qwen3.6:27b',
+      messages: Object.freeze([]),
+    })
+    handler1.call(runtime1, compactCall, () => {
+      nextCalls1 += 1
+      return (async function* () {})()
+    })
+    assert.equal(nextCalls1, 1)
+    assert.equal(dispatched1.length, 0)
+
+    // 2. Non-reasoning compaction model when caller erroneously passed reasoningEffort -> strips it
+    const dirtyCompactCall = Object.freeze({
+      purpose: 'compaction',
+      provider: 'pauline-compact',
+      model: 'qwen3.6:27b',
+      reasoningEffort: 'high',
+      thinking: { type: 'enabled' },
+      messages: Object.freeze([]),
+    })
+    handler1.call(runtime1, dirtyCompactCall, () => {
+      throw new Error('should rewrite to strip unsupported reasoningEffort')
+    })
+    assert.equal(dispatched1.length, 1)
+    assert.equal('reasoningEffort' in dispatched1[0], false)
+    assert.equal('thinking' in dispatched1[0], false)
+
+    // 3. Reasoning model supporting 'off' -> pins reasoningEffort to 'off' (zero thinking)
+    const paulineCall = Object.freeze({
+      purpose: 'compaction',
+      provider: 'pauline',
+      model: 'qwen3.6:27b',
+      reasoningEffort: 'medium',
+      messages: Object.freeze([]),
+    })
+    handler1.call(runtime1, paulineCall, () => {
+      throw new Error('should rewrite to pin reasoningEffort off')
+    })
+    assert.equal(dispatched1.length, 2)
+    assert.equal(dispatched1[1].reasoningEffort, 'off')
+  })
+
+  it('does not blindly inject reasoningEffort when model capabilities are unknown', () => {
+    const unknownModels = [
+      {
+        id: 'custom:unknown-model',
+        provider: 'custom',
+        model: 'unknown-model',
+        label: 'Unknown',
+        contextWindow: 128_000,
+        isLocal: false,
+        tier: 'standard',
+      },
+      {
+        id: 'custom:cheap-unknown',
+        provider: 'custom',
+        model: 'cheap-unknown',
+        label: 'Cheap Unknown',
+        contextWindow: 128_000,
+        isLocal: false,
+        tier: 'standard',
+      },
+    ]
+
+    // Same-model warm compaction with unknown capabilities -> passthrough, no 'low' injected
+    let nextCalls = 0
+    const dispatched = []
+    const runtime = {
+      stream(opts) {
+        dispatched.push(opts)
+        return (async function* () {})()
+      },
+    }
+    const handler = createCompactionRouterHandler({
+      resolveRoute: (opts) =>
+        decideCompactionRoute({
+          options: opts,
+          warmthState: 'green',
+          estimatedContextTokens: 80_000,
+          settings: {
+            policy: 'smart-auto',
+            normalModelId: '',
+            compactionModelId: 'custom:cheap-unknown',
+            localModelId: '',
+            localContextBudgetTokens: 64_000,
+          },
+          callableModels: unknownModels,
+        }),
+      getRuntime: () => runtime,
+    })
+
+    handler.call(
+      runtime,
+      Object.freeze({
+        purpose: 'compaction',
+        provider: 'custom',
+        model: 'unknown-model',
+        messages: Object.freeze([]),
+      }),
+      () => {
+        nextCalls += 1
+        return (async function* () {})()
+      },
+    )
+    assert.equal(nextCalls, 1)
+    assert.equal(dispatched.length, 0)
+
+    // Cross-model cold route to unknown target -> strips original reasoningEffort rather than forwarding/guessing
+    const coldHandler = createCompactionRouterHandler({
+      resolveRoute: (opts) =>
+        decideCompactionRoute({
+          options: opts,
+          warmthState: 'red',
+          estimatedContextTokens: 80_000,
+          settings: {
+            policy: 'smart-auto',
+            normalModelId: '',
+            compactionModelId: 'custom:cheap-unknown',
+            localModelId: '',
+            localContextBudgetTokens: 64_000,
+          },
+          callableModels: unknownModels,
+        }),
+      getRuntime: () => runtime,
+    })
+    coldHandler.call(
+      runtime,
+      Object.freeze({
+        purpose: 'compaction',
+        provider: 'custom',
+        model: 'unknown-model',
+        reasoningEffort: 'high',
+        messages: Object.freeze([]),
+      }),
+      () => {
+        throw new Error('should route to cheap-unknown')
+      },
+    )
+    assert.equal(dispatched.length, 1)
+    assert.equal(dispatched[0].model, 'cheap-unknown')
+    assert.equal('reasoningEffort' in dispatched[0], false)
   })
 })

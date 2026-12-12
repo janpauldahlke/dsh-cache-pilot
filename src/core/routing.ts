@@ -70,9 +70,40 @@ export function estimateOptionsTokens(options: GenerateOptionsLike): number {
   return Math.ceil(chars / 4)
 }
 
+const LOWEST_EFFORT_PREFERENCE = ['off', 'none', 'minimal', 'low'] as const
+
+/**
+ * Picks the lowest selectable reasoning effort supported by a target model for compaction
+ * (preferring thinking completely OFF: `off` -> `none` -> `minimal` -> `low` -> first declared).
+ * Returns `null` when the model is explicitly non-reasoning (`supportedEfforts.length === 0`),
+ * signalling that `reasoningEffort` must be omitted from the request.
+ */
+export function pickLowestReasoningEffort(supportedEfforts: readonly string[]): string | null {
+  if (supportedEfforts.length === 0) return null
+  for (const preferred of LOWEST_EFFORT_PREFERENCE) {
+    const match = supportedEfforts.find((e) => e.toLowerCase() === preferred)
+    if (match) return match
+  }
+  return supportedEfforts[0] ?? null
+}
+
+function resolveTargetReasoningEffort(
+  target: CallableModel | undefined,
+  sameModel: boolean,
+): string | null | undefined {
+  if (target && Array.isArray(target.reasoningEfforts)) {
+    return pickLowestReasoningEffort(target.reasoningEfforts)
+  }
+  // Capabilities unknown: when switching to a different model, strip any incoming
+  // `reasoningEffort` so we never forward an incompatible effort; on the same model,
+  // preserve incoming options rather than blindly injecting `'low'`.
+  return sameModel ? undefined : null
+}
+
 /**
  * Pure Smart Compaction Router decision logic (`smart-auto`, `local-first`, `pinned`).
- * Always pins compaction thinking OFF when intercepting `purpose === 'compaction'`.
+ * Always pins compaction thinking OFF / lowest supported effort when intercepting `purpose === 'compaction'`,
+ * respecting each target model's declared `reasoningEfforts` (omitting `reasoningEffort` on non-reasoning models).
  */
 export function decideCompactionRoute(input: DecideRouteInput): CompactionRouteDecision {
   const { options, warmthState, estimatedContextTokens, settings, callableModels } = input
@@ -97,87 +128,56 @@ export function decideCompactionRoute(input: DecideRouteInput): CompactionRouteD
   )
   const origFits = origCallable ? fitsContextWindow(origCallable, ctxTokens) : true
 
-  if (settings.policy === 'local-first') {
-    if (localTarget && ctxTokens <= settings.localContextBudgetTokens && fitsContextWindow(localTarget, ctxTokens)) {
-      return {
-        intercepted: true,
-        targetProvider: localTarget.provider,
-        targetModel: localTarget.model,
-        pinThinkingOff: true,
-        reason: 'local-first',
-      }
-    }
-    if (cheapTarget && fitsContextWindow(cheapTarget, ctxTokens)) {
-      return {
-        intercepted: true,
-        targetProvider: cheapTarget.provider,
-        targetModel: cheapTarget.model,
-        pinThinkingOff: true,
-        reason: 'local-spillover',
-      }
-    }
+  const makeDecision = (
+    targetProvider: string,
+    targetModel: string,
+    targetCallable: CallableModel | undefined,
+    reason: CompactionRouteDecision['reason'],
+  ): CompactionRouteDecision => {
+    const sameModel = targetProvider === origProvider && targetModel === origModel
     return {
       intercepted: true,
-      targetProvider: origProvider,
-      targetModel: origModel,
+      targetProvider,
+      targetModel,
       pinThinkingOff: true,
-      reason: 'warm-self',
+      targetReasoningEffort: resolveTargetReasoningEffort(targetCallable, sameModel),
+      reason,
     }
+  }
+
+  if (settings.policy === 'local-first') {
+    if (localTarget && ctxTokens <= settings.localContextBudgetTokens && fitsContextWindow(localTarget, ctxTokens)) {
+      return makeDecision(localTarget.provider, localTarget.model, localTarget, 'local-first')
+    }
+    if (cheapTarget && fitsContextWindow(cheapTarget, ctxTokens)) {
+      return makeDecision(cheapTarget.provider, cheapTarget.model, cheapTarget, 'local-spillover')
+    }
+    return makeDecision(origProvider, origModel, origCallable, 'warm-self')
   }
 
   if (settings.policy === 'pinned') {
     if (cheapTarget && fitsContextWindow(cheapTarget, ctxTokens)) {
-      return {
-        intercepted: true,
-        targetProvider: cheapTarget.provider,
-        targetModel: cheapTarget.model,
-        pinThinkingOff: true,
-        reason: 'pinned',
-      }
+      return makeDecision(cheapTarget.provider, cheapTarget.model, cheapTarget, 'pinned')
     }
-    return {
-      intercepted: true,
-      targetProvider: origProvider,
-      targetModel: origModel,
-      pinThinkingOff: true,
-      reason: 'pinned-overflow-fallback',
-    }
+    return makeDecision(origProvider, origModel, origCallable, 'pinned-overflow-fallback')
   }
 
   // Default: `smart-auto`
   const isWarm = warmthState === 'green' || warmthState === 'amber' || warmthState === 'blue'
   if (!origFits && cheapTarget && fitsContextWindow(cheapTarget, ctxTokens)) {
-    return {
-      intercepted: true,
-      targetProvider: cheapTarget.provider,
-      targetModel: cheapTarget.model,
-      pinThinkingOff: true,
-      reason: 'overflow-cheap',
-    }
+    return makeDecision(cheapTarget.provider, cheapTarget.model, cheapTarget, 'overflow-cheap')
   }
 
   if (!isWarm && cheapTarget && fitsContextWindow(cheapTarget, ctxTokens)) {
-    return {
-      intercepted: true,
-      targetProvider: cheapTarget.provider,
-      targetModel: cheapTarget.model,
-      pinThinkingOff: true,
-      reason: 'cold-cheap',
-    }
+    return makeDecision(cheapTarget.provider, cheapTarget.model, cheapTarget, 'cold-cheap')
   }
 
-  return {
-    intercepted: true,
-    targetProvider: origProvider,
-    targetModel: origModel,
-    pinThinkingOff: true,
-    reason: 'warm-self',
-  }
+  return makeDecision(origProvider, origModel, origCallable, 'warm-self')
 }
 
 /**
  * Builds a detached frozen `GenerateOptions` object (never mutating the original frozen `options`),
- * applying the routed provider/model and pinning thinking/reasoning OFF.
+ * applying the routed provider/model and pinning thinking/reasoning OFF or to the lowest supported effort.
  */
 export function buildRewrittenCompactionOptions(
   options: GenerateOptionsLike,
@@ -188,8 +188,11 @@ export function buildRewrittenCompactionOptions(
   if (decision.targetModel) clone.model = decision.targetModel
 
   if (decision.pinThinkingOff) {
-    // Pin compaction reasoning OFF / lowest effort cleanly without breaking provider adapters
-    clone.reasoningEffort = 'low'
+    if (typeof decision.targetReasoningEffort === 'string' && decision.targetReasoningEffort.length > 0) {
+      clone.reasoningEffort = decision.targetReasoningEffort
+    } else if (decision.targetReasoningEffort === null) {
+      delete clone.reasoningEffort
+    }
     if ('thinking' in clone) {
       delete clone.thinking
     }
@@ -203,6 +206,21 @@ export interface CompactionRouterHandlerInit {
   readonly getRuntime: () => LlmRuntimeLike | undefined
   readonly onDecision?: (decision: CompactionRouteDecision) => void
   readonly onWarn?: (message: string) => void
+}
+
+function reasoningEffortMatches(
+  options: GenerateOptionsLike,
+  decision: CompactionRouteDecision,
+): boolean {
+  if (!decision.pinThinkingOff) return true
+  if ('thinking' in options) return false
+  if (decision.targetReasoningEffort === null) {
+    return options.reasoningEffort === undefined
+  }
+  if (typeof decision.targetReasoningEffort === 'string') {
+    return options.reasoningEffort === decision.targetReasoningEffort
+  }
+  return true
 }
 
 /**
@@ -241,7 +259,7 @@ export function createCompactionRouterHandler(init: CompactionRouterHandlerInit)
     const sameTarget =
       decision.targetProvider === options.provider &&
       decision.targetModel === options.model &&
-      (!decision.pinThinkingOff || (options.reasoningEffort === 'low' && !('thinking' in options)))
+      reasoningEffortMatches(options, decision)
 
     init.onDecision?.(decision)
 

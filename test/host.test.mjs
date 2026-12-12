@@ -60,6 +60,13 @@ describe('host face (lib/index.js)', () => {
               id: 'qwen/qwen3.8-27b',
               name: 'Qwen 3.8 27B',
               contextWindow: 262_144,
+              reasoning: {
+                efforts: [
+                  { id: 'low', name: 'Low' },
+                  { id: 'medium', name: 'Medium' },
+                  { id: 'high', name: 'High' },
+                ],
+              },
             },
           ]
         },
@@ -385,6 +392,158 @@ describe('host face (lib/index.js)', () => {
       assert.equal(host2.dispatchedStreams.length, 0)
 
       await host2.dispose()
+    } finally {
+      if (prevDir === undefined) delete process.env.DSH_CACHE_PILOT_DIR
+      else process.env.DSH_CACHE_PILOT_DIR = prevDir
+      if (prevNoSync === undefined) delete process.env.DSH_CACHE_PILOT_NO_AUTO_SYNC
+      else process.env.DSH_CACHE_PILOT_NO_AUTO_SYNC = prevNoSync
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('resolves model reasoning capabilities via resolveModelInfo and never injects reasoningEffort on non-reasoning compaction models', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'dsh-cache-pilot-pauline-'))
+    const prevDir = process.env.DSH_CACHE_PILOT_DIR
+    const prevNoSync = process.env.DSH_CACHE_PILOT_NO_AUTO_SYNC
+    process.env.DSH_CACHE_PILOT_DIR = join(tmp, 'vault')
+    process.env.DSH_CACHE_PILOT_NO_AUTO_SYNC = '1'
+
+    try {
+      const routes = new Map()
+      const listeners = new Map()
+      const disposers = []
+      const dispatchedStreams = []
+
+      const llmSvc = {
+        listProviders: () => [
+          { id: 'pauline', name: 'Pauline' },
+          { id: 'pauline-compact', name: 'Pauline Compaction' },
+        ],
+        listModels: (provider) => {
+          if (provider === 'pauline') {
+            return [{ provider: 'pauline', id: 'qwen3.6:27b', name: 'Qwen 3.8 27B' }]
+          }
+          return [{ provider: 'pauline-compact', id: 'qwen3.6:27b', name: 'Qwen 3.8 27B compact' }]
+        },
+        resolveModelInfo: async (provider, model) => {
+          if (provider === 'pauline-compact' && model === 'qwen3.6:27b') {
+            // Non-reasoning model (`reasoningEfforts: false` -> `reasoning: undefined`)
+            return {
+              provider,
+              id: model,
+              name: 'Qwen 3.8 27B compact',
+              context: { contextWindow: 116_072 },
+            }
+          }
+          return {
+            provider,
+            id: model,
+            name: 'Qwen 3.8 27B',
+            context: { contextWindow: 131_072 },
+            reasoning: {
+              efforts: [
+                { id: 'off', name: 'Off' },
+                { id: 'low', name: 'Low' },
+                { id: 'medium', name: 'Medium' },
+                { id: 'high', name: 'High' },
+              ],
+              defaultEffort: 'medium',
+            },
+          }
+        },
+        stream(opts) {
+          // Strict DSH llm validation: non-reasoning model rejects ANY reasoningEffort
+          if (opts.provider === 'pauline-compact' && opts.reasoningEffort !== undefined) {
+            throw new Error(
+              `provider "${opts.provider}" model "${opts.model}" does not support reasoning effort "${opts.reasoningEffort}"`,
+            )
+          }
+          dispatchedStreams.push(opts)
+          const fn = listeners.get('llm/stream')
+          return fn.call(llmSvc, opts, () => (async function* () { yield { type: 'done' } })())
+        },
+      }
+
+      const webServerSvc = {
+        register(route) {
+          routes.set(route.path, route.handler)
+          return () => routes.delete(route.path)
+        },
+      }
+
+      const makeCtx = () => ({
+        config: { uiMode: 'headless' },
+        logger: () => ({ debug() {}, info() {}, warn() {}, error() {} }),
+        get(key) {
+          if (key === 'llm') return llmSvc
+          if (key === 'webServer') return webServerSvc
+          if (key === 'config') return this.config
+          return undefined
+        },
+        effect(fn) {
+          const d = fn()
+          disposers.push(d)
+          return d
+        },
+        inject(_deps, cb) {
+          cb(makeCtx())
+          return () => {}
+        },
+        on(event, fn) {
+          listeners.set(event, fn)
+          return () => listeners.delete(event)
+        },
+      })
+
+      apply(makeCtx())
+
+      // Wait for GET /state to ensure resolveModelInfo has populated callableModels
+      const resState = makeMockRes()
+      await routes.get('/api/cache-pilot/state')(makeMockReq('GET', '/api/cache-pilot/state'), resState)
+      assert.equal(resState.result.statusCode, 200)
+      const byId = new Map(resState.result.json.callableModels.map((m) => [m.id, m]))
+      assert.equal(byId.get('pauline-compact:qwen3.6:27b')?.contextWindow, 116_072)
+      assert.deepEqual(byId.get('pauline-compact:qwen3.6:27b')?.reasoningEfforts, [])
+      assert.equal(byId.get('pauline:qwen3.6:27b')?.contextWindow, 131_072)
+      assert.deepEqual(byId.get('pauline:qwen3.6:27b')?.reasoningEfforts, ['off', 'low', 'medium', 'high'])
+
+      // Compaction on pauline-compact passes through untouched (no reasoningEffort injected!)
+      let nextCalled = 0
+      const streamHandler = listeners.get('llm/stream')
+      streamHandler.call(
+        llmSvc,
+        Object.freeze({
+          purpose: 'compaction',
+          provider: 'pauline-compact',
+          model: 'qwen3.6:27b',
+          messages: Object.freeze([]),
+        }),
+        () => {
+          nextCalled += 1
+          return (async function* () { yield { type: 'done' } })()
+        },
+      )
+      assert.equal(nextCalled, 1)
+      assert.equal(dispatchedStreams.length, 0)
+
+      // Compaction on pauline (reasoning model) pins reasoningEffort to 'off'
+      streamHandler.call(
+        llmSvc,
+        Object.freeze({
+          purpose: 'compaction',
+          provider: 'pauline',
+          model: 'qwen3.6:27b',
+          reasoningEffort: 'medium',
+          messages: Object.freeze([]),
+        }),
+        () => {
+          throw new Error('should rewrite to pin reasoningEffort off')
+        },
+      )
+      assert.equal(dispatchedStreams.length, 1)
+      assert.equal(dispatchedStreams[0].reasoningEffort, 'off')
+
+      for (const d of disposers) d()
     } finally {
       if (prevDir === undefined) delete process.env.DSH_CACHE_PILOT_DIR
       else process.env.DSH_CACHE_PILOT_DIR = prevDir

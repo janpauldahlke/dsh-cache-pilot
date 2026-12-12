@@ -26,6 +26,20 @@ declare module '@deepseek-ai/cordis' {
     baseUrl?: string
   }
 
+  export interface LlmModelContextLike {
+    contextWindow?: number
+  }
+
+  export interface LlmReasoningEffortLike {
+    id: string
+    name?: string
+  }
+
+  export interface LlmModelReasoningLike {
+    efforts?: readonly LlmReasoningEffortLike[]
+    defaultEffort?: string
+  }
+
   export interface LlmModelDescriptor {
     provider?: string
     model?: string
@@ -33,6 +47,8 @@ declare module '@deepseek-ai/cordis' {
     name?: string
     label?: string
     contextWindow?: number
+    context?: LlmModelContextLike
+    reasoning?: LlmModelReasoningLike
     maxTokens?: number
     baseUrl?: string
   }
@@ -41,6 +57,10 @@ declare module '@deepseek-ai/cordis' {
     stream(options: Record<string, unknown>): AsyncIterable<unknown>
     listProviders?(): readonly LlmProviderInfo[] | Promise<readonly LlmProviderInfo[]>
     listModels?(provider?: string): readonly LlmModelDescriptor[] | Promise<readonly LlmModelDescriptor[]>
+    resolveModelInfo?(
+      provider: string,
+      model: string,
+    ): LlmModelDescriptor | Promise<LlmModelDescriptor>
   }
 
   export interface LocaleSnapshot {

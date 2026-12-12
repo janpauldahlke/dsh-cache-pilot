@@ -1,6 +1,6 @@
 {
   "name": "dsh-cache-pilot",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "KV-cache warmth indicator, smart compaction router, and closed-form EOQ cost-optimum cockpit for DeepSeek Harness.",
   "type": "module",
   "main": "lib/index.js",

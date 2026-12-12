@@ -1,5 +1,5 @@
 export const PLUGIN_NAME = 'dsh-cache-pilot' as const
-export const PLUGIN_VERSION = '0.1.1' as const
+export const PLUGIN_VERSION = '0.1.2' as const
 
 export type UiMode = 'off' | 'headless' | 'pill' | 'full'
 export type CompactionPolicy = 'smart-auto' | 'local-first' | 'pinned'
@@ -29,6 +29,13 @@ export interface CallableModel {
   readonly contextWindow: number
   readonly isLocal: boolean
   readonly tier: PricingTier
+  /**
+   * Declared selectable `reasoningEffort` IDs from least to greatest.
+   * - `undefined`: capabilities not yet resolved / unknown.
+   * - `[]`: explicitly non-reasoning (`reasoningEfforts: false` / `reasoning === undefined`); passing any `reasoningEffort` is rejected by DSH.
+   * - non-empty: exact supported effort IDs (e.g. `['off', 'low', 'medium', 'high']`).
+   */
+  readonly reasoningEfforts?: readonly string[]
 }
 
 export interface CatalogRecommendation {
@@ -132,6 +139,13 @@ export interface CompactionRouteDecision {
   readonly targetProvider: string
   readonly targetModel: string
   readonly pinThinkingOff: boolean
+  /**
+   * Resolved `reasoningEffort` to apply when `pinThinkingOff` is true:
+   * - `string`: set `reasoningEffort` to this lowest supported effort (preferring `'off'` / `'none'`).
+   * - `null`: explicitly omit/delete `reasoningEffort` (non-reasoning model, or cross-model route with unknown capabilities).
+   * - `undefined`: capabilities unknown on same-model route; preserve incoming `reasoningEffort` untouched.
+   */
+  readonly targetReasoningEffort?: string | null
   readonly reason:
     | 'passthrough'
     | 'warm-self'
