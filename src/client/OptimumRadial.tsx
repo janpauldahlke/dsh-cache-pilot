@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react'
 import type * as React from 'react'
 import type { CachePilotSettings, OptimumResult } from '../shared/types.ts'
 import { useCachePilotLocale } from './i18n.ts'
@@ -40,18 +41,45 @@ export function OptimumRadial({
   onUpdateSettings,
 }: OptimumRadialProps): React.JSX.Element {
   const t = useCachePilotLocale()
+  const [draftThreshold, setDraftThreshold] = useState(settings.manualThresholdTokens)
+  const [draftBias, setDraftBias] = useState(settings.coherenceBias)
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    setDraftThreshold(settings.manualThresholdTokens)
+  }, [settings.manualThresholdTokens])
+
+  useEffect(() => {
+    setDraftBias(settings.coherenceBias)
+  }, [settings.coherenceBias])
+
+  useEffect(() => {
+    return () => {
+      if (debounceRef.current) clearTimeout(debounceRef.current)
+    }
+  }, [])
+
+  const schedulePatch = (patch: Partial<CachePilotSettings>) => {
+    if (debounceRef.current) clearTimeout(debounceRef.current)
+    debounceRef.current = setTimeout(() => {
+      debounceRef.current = null
+      onUpdateSettings(patch)
+    }, 150)
+  }
+
   const cx = 110
   const cy = 92
   const r = 68
 
+  const isAuto = settings.controlMode === 'auto'
+  const displayedActiveTokens = isAuto ? optimum.optimumTokens : draftThreshold
+
   const optAngle = tokensToAngle(optimum.optimumTokens)
-  const activeAngle = tokensToAngle(optimum.activeThresholdTokens)
+  const activeAngle = tokensToAngle(displayedActiveTokens)
   const ctxAngle = tokensToAngle(Math.max(DIAL_MIN, currentContextTokens))
 
   const optNeedle = polar(cx, cy, r - 6, optAngle)
   const activeMarker = polar(cx, cy, r + 6, activeAngle)
-
-  const isAuto = settings.controlMode === 'auto'
 
   return (
     <section
@@ -131,7 +159,7 @@ export function OptimumRadial({
             fill="currentColor"
             style={{ fontSize: 18, fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}
           >
-            {fmtK(optimum.activeThresholdTokens)}
+            {fmtK(displayedActiveTokens)}
           </text>
           <text
             x={cx}
@@ -198,7 +226,7 @@ export function OptimumRadial({
           <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 3 }}>
             <span>{t.radial.threshold}</span>
             <strong style={{ fontVariantNumeric: 'tabular-nums' }}>
-              {fmtK(settings.manualThresholdTokens)}
+              {fmtK(draftThreshold)}
             </strong>
           </div>
           <input
@@ -206,8 +234,12 @@ export function OptimumRadial({
             min={48_000}
             max={500_000}
             step={8_000}
-            value={settings.manualThresholdTokens}
-            onChange={(e) => onUpdateSettings({ manualThresholdTokens: Number(e.target.value) })}
+            value={draftThreshold}
+            onChange={(e) => {
+              const v = Number(e.target.value)
+              setDraftThreshold(v)
+              schedulePatch({ manualThresholdTokens: v })
+            }}
             style={{ width: '100%' }}
           />
         </label>
@@ -218,9 +250,9 @@ export function OptimumRadial({
         <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 3 }}>
           <span>{t.radial.coherenceBias}</span>
           <span style={{ opacity: 0.78 }}>
-            {settings.coherenceBias < 0.33
+            {draftBias < 0.33
               ? t.radial.economy
-              : settings.coherenceBias > 0.67
+              : draftBias > 0.67
                 ? t.radial.deep
                 : t.radial.balanced}
           </span>
@@ -230,8 +262,12 @@ export function OptimumRadial({
           min={0}
           max={1}
           step={0.05}
-          value={settings.coherenceBias}
-          onChange={(e) => onUpdateSettings({ coherenceBias: Number(e.target.value) })}
+          value={draftBias}
+          onChange={(e) => {
+            const v = Number(e.target.value)
+            setDraftBias(v)
+            schedulePatch({ coherenceBias: v })
+          }}
           style={{ width: '100%' }}
         />
       </label>

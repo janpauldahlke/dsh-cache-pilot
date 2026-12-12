@@ -30,7 +30,7 @@ function formatIdle(sec: number): string {
 
 export function CacheWarmthPill({ onOpen, sessionId }: CacheWarmthPillProps): React.JSX.Element | null {
   const t = useCachePilotLocale()
-  const { state, nowMs } = useCachePilot(sessionId)
+  const { state, nowMs } = useCachePilot(sessionId, { tickMs: 5_000 })
 
   if (!state) return null
   if (state.settings.uiMode === 'headless') return null
