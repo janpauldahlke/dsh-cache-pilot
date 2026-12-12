@@ -1,0 +1,215 @@
+import { describe, it } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Readable } from 'node:stream'
+import { apply } from '../lib/index.js'
+
+function makeMockRes() {
+  let statusCode = 0
+  let headers = {}
+  let body = ''
+  return {
+    writeHead(code, h) {
+      statusCode = code
+      headers = h ?? {}
+    },
+    end(chunk) {
+      body = chunk ? String(chunk) : ''
+    },
+    get result() {
+      return { statusCode, headers, json: body ? JSON.parse(body) : null }
+    },
+  }
+}
+
+function makeMockReq(method, url, payload) {
+  const raw = payload === undefined ? '' : typeof payload === 'string' ? payload : JSON.stringify(payload)
+  const req = Readable.from(raw ? [Buffer.from(raw, 'utf8')] : [])
+  req.method = method
+  req.url = url
+  return req
+}
+
+describe('host face (lib/index.js)', () => {
+  it('registers 4 HTTP routes, tracks session/event telemetry, persists settings, and routes cold compaction', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'dsh-cache-pilot-host-'))
+    const prevDir = process.env.DSH_CACHE_PILOT_DIR
+    const prevNoSync = process.env.DSH_CACHE_PILOT_NO_AUTO_SYNC
+    process.env.DSH_CACHE_PILOT_DIR = join(tmp, 'vault')
+    process.env.DSH_CACHE_PILOT_NO_AUTO_SYNC = '1'
+
+    try {
+      const routes = new Map()
+      const listeners = new Map()
+      const disposers = []
+      const dispatchedStreams = []
+
+      const llmSvc = {
+        listProviders: () => [{ id: 'openrouter', name: 'OpenRouter' }],
+        listModels: (provider) => {
+          assert.equal(provider, 'openrouter')
+          return [
+            {
+              id: 'google/gemini-4-neon:floor',
+              name: 'Neon Flex',
+              contextWindow: 1_048_576,
+            },
+            {
+              id: 'qwen/qwen3.8-27b',
+              name: 'Qwen 3.8 27B',
+              contextWindow: 262_144,
+            },
+          ]
+        },
+        stream(opts) {
+          dispatchedStreams.push(opts)
+          const fn = listeners.get('llm/stream')
+          return fn.call(llmSvc, opts, () => (async function* () { yield { type: 'done' } })())
+        },
+      }
+
+      const webServerSvc = {
+        register(route) {
+          routes.set(route.path, route.handler)
+          return () => routes.delete(route.path)
+        },
+      }
+
+      const makeCtx = () => ({
+        config: { uiMode: 'full' },
+        logger: () => ({ debug() {}, info() {}, warn() {}, error() {} }),
+        get(key) {
+          if (key === 'llm') return llmSvc
+          if (key === 'webServer') return webServerSvc
+          if (key === 'config') return this.config
+          return undefined
+        },
+        effect(fn) {
+          const d = fn()
+          assert.equal(typeof d, 'function')
+          disposers.push(d)
+          return d
+        },
+        inject(_deps, cb) {
+          cb(makeCtx())
+          return () => {}
+        },
+        on(event, fn, opts) {
+          assert.equal(opts?.global, true, `${event} must be registered with { global: true }`)
+          listeners.set(event, fn)
+          return () => listeners.delete(event)
+        },
+      })
+
+      apply(makeCtx())
+
+      assert.equal(routes.size, 4)
+      assert.ok(routes.has('/api/cache-pilot/health'))
+      assert.ok(routes.has('/api/cache-pilot/state'))
+      assert.ok(routes.has('/api/cache-pilot/settings'))
+      assert.ok(routes.has('/api/cache-pilot/sync'))
+
+      // 1. GET /health
+      const resHealth = makeMockRes()
+      await routes.get('/api/cache-pilot/health')(makeMockReq('GET', '/api/cache-pilot/health'), resHealth)
+      assert.equal(resHealth.result.statusCode, 200)
+      assert.equal(resHealth.result.json.ok, true)
+      assert.equal(resHealth.result.json.observerErrors, 0)
+      assert.equal(resHealth.result.json.uiMode, 'full')
+
+      // 2. Emit real DSH 2-arg session/event (step/start route + assistant/message usage)
+      const sessionListener = listeners.get('session/event')
+      const mockSession = { id: 'sess-1', header: { id: 'sess-1', cwd: '/tmp/repo' } }
+      sessionListener(mockSession, {
+        type: 'step/start',
+        data: { route: { provider: 'openrouter', model: 'google/gemini-4-neon:floor' } },
+      })
+      sessionListener(mockSession, {
+        type: 'assistant/message',
+        data: {
+          usage: {
+            inputTokens: 50_000,
+            cacheReadTokens: 150_000,
+            outputTokens: 1_500,
+          },
+        },
+      })
+
+      // 3. GET /state reflects telemetry + callable models + 1 missing recommendation (hydrogen:floor)
+      const resState = makeMockRes()
+      await routes.get('/api/cache-pilot/state')(
+        makeMockReq('GET', '/api/cache-pilot/state?sessionId=sess-1'),
+        resState,
+      )
+      assert.equal(resState.result.statusCode, 200)
+      const state = resState.result.json
+      assert.equal(state.activeSession.sessionId, 'sess-1')
+      assert.equal(state.activeSession.lastContextTokens, 200_000)
+      assert.equal(state.ema.sampleCount, 1)
+      assert.ok(state.rollingWeekendUsd > 0)
+      assert.equal(state.callableModels.length, 2)
+      assert.equal(state.missingRecommendations.length, 1)
+      assert.equal(state.missingRecommendations[0].model, 'google/gemini-4-hydrogen:floor')
+
+      // 4. POST /settings valid + invalid + oversized
+      const resSettings = makeMockRes()
+      await routes.get('/api/cache-pilot/settings')(
+        makeMockReq('POST', '/api/cache-pilot/settings', {
+          policy: 'pinned',
+          compactionModelId: 'openrouter:qwen/qwen3.8-27b',
+          controlMode: 'auto',
+          coherenceBias: 0.7,
+        }),
+        resSettings,
+      )
+      assert.equal(resSettings.result.statusCode, 200)
+      assert.equal(resSettings.result.json.settings.policy, 'pinned')
+      assert.equal(resSettings.result.json.settings.controlMode, 'auto')
+
+      const resBad = makeMockRes()
+      await routes.get('/api/cache-pilot/settings')(
+        makeMockReq('POST', '/api/cache-pilot/settings', { uiMode: 'broken' }),
+        resBad,
+      )
+      assert.equal(resBad.result.statusCode, 400)
+
+      const resHuge = makeMockRes()
+      await routes.get('/api/cache-pilot/settings')(
+        makeMockReq('POST', '/api/cache-pilot/settings', 'x'.repeat(200_000)),
+        resHuge,
+      )
+      assert.equal(resHuge.result.statusCode, 413)
+
+      // 5. llm/stream routes pinned compaction to qwen/qwen3.8-27b with reasoningEffort='low'
+      const streamListener = listeners.get('llm/stream')
+      const frozenOpts = Object.freeze({
+        purpose: 'compaction',
+        sessionId: 'sess-1',
+        provider: 'openrouter',
+        model: 'google/gemini-4-neon:floor',
+        reasoningEffort: 'high',
+        messages: Object.freeze([]),
+      })
+      streamListener.call(llmSvc, frozenOpts, () => {
+        throw new Error('should have re-dispatched rewritten compaction options')
+      })
+      assert.equal(dispatchedStreams.length, 1)
+      assert.equal(dispatchedStreams[0].model, 'qwen/qwen3.8-27b')
+      assert.equal(dispatchedStreams[0].reasoningEffort, 'low')
+
+      // 6. Clean teardown
+      for (const dispose of disposers.reverse()) {
+        await dispose()
+      }
+      assert.equal(routes.size, 0)
+    } finally {
+      if (prevDir === undefined) delete process.env.DSH_CACHE_PILOT_DIR
+      else process.env.DSH_CACHE_PILOT_DIR = prevDir
+      if (prevNoSync === undefined) delete process.env.DSH_CACHE_PILOT_NO_AUTO_SYNC
+      else process.env.DSH_CACHE_PILOT_NO_AUTO_SYNC = prevNoSync
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+})

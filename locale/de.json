@@ -1,0 +1,70 @@
+{
+  "plugin": {
+    "title": "Cache Pilot",
+    "description": "KV-Cache-Wärme, smartes Compaction-Routing und EOQ-Kostenoptimum"
+  },
+  "warmth": {
+    "green": "Warm",
+    "amber": "Kühlt ab",
+    "red": "Kalt",
+    "blue": "Lokal 0 $",
+    "coldSend": "Kaltstart",
+    "warmCompact": "Warm /compact",
+    "idle": "Pause",
+    "session": "Sitzung",
+    "weekend": "Wochenende",
+    "uncached": "Ungecached",
+    "cached": "Gecached",
+    "output": "Ausgabe",
+    "hintHot": "Präfix warm — Schritte kosten nur Centbeträge.",
+    "hintCompactWarm": "Kühlt ab — jetzt warm /compact ausführen.",
+    "hintCompactCheap": "Wahrscheinlich abgelaufen — günstig kompaktieren oder neu starten.",
+    "hintContinue": "Abgelaufen — unter 100k Tokens problemlos fortsetzbar.",
+    "hintLocal": "Lokaler KV-Cache — 0,00 $ API-Kosten."
+  },
+  "tier": {
+    "flex": "Flex :floor",
+    "standard": "Standard",
+    "local": "Lokal 0 $"
+  },
+  "radial": {
+    "title": "Optimum-Radial (EOQ)",
+    "manual": "Manuell (Co-Pilot)",
+    "auto": "Auto (Autopilot)",
+    "threshold": "Aktive Schwelle",
+    "optimum": "EOQ-Optimum",
+    "coherenceBias": "Kohärenz-Regler",
+    "economy": "Sparsam",
+    "balanced": "Ausgewogen",
+    "deep": "Tiefe Kohärenz",
+    "per100Steps": "$ / 100 Schritte",
+    "perColdPause": "$ / Kaltpause",
+    "compactionsPer100": "Compactions / 100"
+  },
+  "router": {
+    "title": "Smarter Compaction-Router",
+    "thinkingPinned": "Thinking bei Compaction auf niedrig fixiert",
+    "policy": "Routing-Strategie",
+    "smartAuto": "Smart Auto (warm selbst → kalt günstig)",
+    "localFirst": "Lokal zuerst (0 $ GPU → Cloud-Überlauf)",
+    "pinned": "Fixiert (mit Überlaufschutz)",
+    "normalModel": "Standard-Modell",
+    "compactionModel": "Günstiges Compaction-Modell",
+    "localModel": "Lokales Modell",
+    "autoDetect": "Auto (aktive Sitzung)",
+    "none": "Keines konfiguriert"
+  },
+  "catalog": {
+    "title": "Empfohlene :floor-Modelle (Nur Lesen)",
+    "copyYaml": "YAML kopieren",
+    "copied": "Kopiert!"
+  },
+  "actions": {
+    "syncPricing": "Preise laden",
+    "syncing": "Lädt…",
+    "uiMode": "UI-Modus",
+    "modeFull": "Voll-Cockpit",
+    "modePill": "Nur Pill",
+    "modeHeadless": "Headless (Leise)"
+  }
+}

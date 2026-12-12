@@ -1,0 +1,70 @@
+{
+  "plugin": {
+    "title": "Cache Pilot",
+    "description": "KV-cache warmth, smart compaction routing, and EOQ cost optimum"
+  },
+  "warmth": {
+    "green": "Hot",
+    "amber": "Cooling",
+    "red": "Cold",
+    "blue": "Local $0",
+    "coldSend": "Cold send",
+    "warmCompact": "Warm /compact",
+    "idle": "Idle",
+    "session": "Session",
+    "weekend": "Weekend",
+    "uncached": "Uncached",
+    "cached": "Cached",
+    "output": "Output",
+    "hintHot": "Prefix hot — steps cost pennies.",
+    "hintCompactWarm": "Cooling — run /compact while warm to save.",
+    "hintCompactCheap": "Likely expired — compact via cheap model or start fresh.",
+    "hintContinue": "Expired — fine to continue below 100k tokens.",
+    "hintLocal": "Local KV-cache — $0.00 API cost."
+  },
+  "tier": {
+    "flex": "Flex :floor",
+    "standard": "Standard",
+    "local": "Local $0"
+  },
+  "radial": {
+    "title": "Optimum Radial (EOQ)",
+    "manual": "Manual (Co-Pilot)",
+    "auto": "Auto (Autopilot)",
+    "threshold": "Active Threshold",
+    "optimum": "EOQ Optimum",
+    "coherenceBias": "Coherence Bias",
+    "economy": "Economy",
+    "balanced": "Balanced",
+    "deep": "Deep Coherence",
+    "per100Steps": "$ / 100 steps",
+    "perColdPause": "$ / cold pause",
+    "compactionsPer100": "Compactions / 100"
+  },
+  "router": {
+    "title": "Smart Compaction Router",
+    "thinkingPinned": "Thinking pinned low on compaction",
+    "policy": "Routing Policy",
+    "smartAuto": "Smart Auto (warm self → cold cheap)",
+    "localFirst": "Local-First ($0 GPU → cloud spillover)",
+    "pinned": "Pinned (with overflow guard)",
+    "normalModel": "Normal Model",
+    "compactionModel": "Cheap Compaction Model",
+    "localModel": "Local Model",
+    "autoDetect": "Auto (active session)",
+    "none": "None configured"
+  },
+  "catalog": {
+    "title": "Recommended :floor Models (Read-Only)",
+    "copyYaml": "Copy YAML",
+    "copied": "Copied!"
+  },
+  "actions": {
+    "syncPricing": "Sync Pricing",
+    "syncing": "Syncing…",
+    "uiMode": "UI Mode",
+    "modeFull": "Full Cockpit",
+    "modePill": "Pill Only",
+    "modeHeadless": "Headless (Silent)"
+  }
+}

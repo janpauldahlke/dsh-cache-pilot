@@ -1,0 +1,5 @@
+node_modules/
+.dsh/
+*.tgz
+/agent
+/operator
