@@ -114,7 +114,8 @@ export function CockpitPane({ sessionId }: CockpitPaneProps): React.JSX.Element 
             <strong style={{ fontSize: 15 }}>{fmtUsd(activeSession?.totalCostUsd ?? 0)}</strong>
             <div style={{ fontSize: 10, opacity: 0.7 }}>
               {t.warmth.uncached} {fmtUsd(activeSession?.uncachedCostUsd ?? 0)} · {t.warmth.cached}{' '}
-              {fmtUsd(activeSession?.cachedCostUsd ?? 0)}
+              {fmtUsd(activeSession?.cachedCostUsd ?? 0)} · {t.warmth.output}{' '}
+              {fmtUsd(activeSession?.outputCostUsd ?? 0)}
             </div>
           </div>
           <div>

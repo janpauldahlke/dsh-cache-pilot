@@ -80,9 +80,9 @@ export function OptimumRadial({
       {/* Interactive SVG Gauge */}
       <div style={{ display: 'flex', justifyContent: 'center' }}>
         <svg
-          viewBox="0 0 220 142"
+          viewBox="0 0 220 148"
           width="220"
-          height="142"
+          height="148"
           role="img"
           aria-label={`${t.radial.title}: ${t.radial.optimum} ${fmtK(optimum.optimumTokens)}, ${t.radial.threshold} ${fmtK(optimum.activeThresholdTokens)}`}
         >
@@ -143,10 +143,10 @@ export function OptimumRadial({
           >
             {t.radial.optimum}: {fmtK(optimum.optimumTokens)}
           </text>
-          <text x={32} y={134} fill="currentColor" fillOpacity={0.6} style={{ fontSize: 10 }}>
+          <text x={24} y={142} fill="currentColor" fillOpacity={0.65} style={{ fontSize: 10 }}>
             48k
           </text>
-          <text x={172} y={134} fill="currentColor" fillOpacity={0.6} style={{ fontSize: 10 }}>
+          <text x={174} y={142} fill="currentColor" fillOpacity={0.65} style={{ fontSize: 10 }}>
             500k
           </text>
         </svg>
