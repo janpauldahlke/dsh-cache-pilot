@@ -97,8 +97,11 @@ export function apply(ctx: Context): void {
       ),
     )
 
-    const DockSeat = () => (
-      <CacheWarmthPill onOpen={() => ctx.sidebarRight?.openTab(TAB_KIND)} />
+    const DockSeat = (props?: { sessionId?: string | null }) => (
+      <CacheWarmthPill
+        sessionId={typeof props?.sessionId === 'string' && props.sessionId.trim() ? props.sessionId.trim() : null}
+        onOpen={() => ctx.sidebarRight?.openTab(TAB_KIND)}
+      />
     )
 
     disposers.push(

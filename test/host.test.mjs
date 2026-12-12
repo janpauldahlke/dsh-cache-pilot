@@ -153,6 +153,15 @@ describe('host face (lib/index.js)', () => {
       assert.equal(state.missingRecommendations.length, 1)
       assert.equal(state.missingRecommendations[0].model, 'google/gemini-4-hydrogen:floor')
 
+      // 3b. Requesting a different chat's sessionId must NOT leak sess-1's model or spend
+      const resOther = makeMockRes()
+      await routes.get('/api/cache-pilot/state')(
+        makeMockReq('GET', '/api/cache-pilot/state?sessionId=sess-other'),
+        resOther,
+      )
+      assert.equal(resOther.result.statusCode, 200)
+      assert.equal(resOther.result.json.activeSession, null)
+
       // 4. POST /settings valid + invalid + oversized
       const resSettings = makeMockRes()
       await routes.get('/api/cache-pilot/settings')(

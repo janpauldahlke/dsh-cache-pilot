@@ -183,8 +183,10 @@ export class CachePilotStore {
   }
 
   getActiveSession(preferredSessionId?: string | null): SessionTelemetry | null {
-    if (preferredSessionId && this.sessions.has(preferredSessionId)) {
-      return this.sessions.get(preferredSessionId) ?? null
+    const cleanId = typeof preferredSessionId === 'string' ? preferredSessionId.trim() : ''
+    if (cleanId) {
+      // Strictly isolate per-chat telemetry: never leak another chat's model or spend
+      return this.sessions.get(cleanId) ?? null
     }
     if (this.lastActiveSessionId && this.sessions.has(this.lastActiveSessionId)) {
       return this.sessions.get(this.lastActiveSessionId) ?? null
