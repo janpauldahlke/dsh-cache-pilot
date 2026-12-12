@@ -76,6 +76,7 @@ export {
   createCompactionRouterHandler,
   decideCompactionRoute,
   estimateOptionsTokens,
+  pickLowestReasoningEffort,
   type CompactionRouterHandlerInit,
   type DecideRouteInput,
   type GenerateOptionsLike,

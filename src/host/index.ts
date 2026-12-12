@@ -32,10 +32,44 @@ import { syncOpenRouterPricing } from './sync.ts'
 export const name = PLUGIN_NAME
 export const inject: string[] = []
 
+interface CachedModelCapabilities {
+  readonly contextWindow?: number
+  readonly reasoningEfforts: readonly string[]
+}
+
+function extractContextWindow(item: LlmModelDescriptor): number | undefined {
+  const nested = item.context?.contextWindow
+  if (typeof nested === 'number' && Number.isFinite(nested) && nested > 0) {
+    return Math.round(nested)
+  }
+  const flat = item.contextWindow
+  if (typeof flat === 'number' && Number.isFinite(flat) && flat > 0) {
+    return Math.round(flat)
+  }
+  return undefined
+}
+
+function extractReasoningEfforts(
+  item: LlmModelDescriptor,
+  treatAbsentAsNonReasoning: boolean,
+): readonly string[] | undefined {
+  if (item.reasoning && typeof item.reasoning === 'object' && Array.isArray(item.reasoning.efforts)) {
+    const out: string[] = []
+    for (const entry of item.reasoning.efforts) {
+      if (entry && typeof entry === 'object' && typeof entry.id === 'string' && entry.id.trim()) {
+        out.push(entry.id.trim())
+      }
+    }
+    return out
+  }
+  return treatAbsentAsNonReasoning ? [] : undefined
+}
+
 function normalizeCallableModels(
   raw: readonly LlmModelDescriptor[] | undefined | null,
   fallbackProvider?: string,
   fallbackBaseUrl?: string | null,
+  capabilitiesCache?: ReadonlyMap<string, CachedModelCapabilities>,
 ): CallableModel[] {
   if (!Array.isArray(raw)) return []
   const out: CallableModel[] = []
@@ -60,17 +94,18 @@ function normalizeCallableModels(
       (typeof item.label === 'string' && item.label.trim()) ||
       (typeof item.name === 'string' && item.name.trim()) ||
       `${model} (${provider})`
+    const cached = capabilitiesCache?.get(id)
+    const contextWindow = cached?.contextWindow ?? extractContextWindow(item) ?? 200_000
+    const reasoningEfforts = cached?.reasoningEfforts ?? extractReasoningEfforts(item, false)
     out.push({
       id,
       provider,
       model,
       label: display,
-      contextWindow:
-        typeof item.contextWindow === 'number' && Number.isFinite(item.contextWindow) && item.contextWindow > 0
-          ? Math.round(item.contextWindow)
-          : 200_000,
+      contextWindow,
       isLocal: local,
       tier: detectPricingTier(provider, model, baseUrl),
+      ...(reasoningEfforts !== undefined ? { reasoningEfforts } : {}),
     })
   }
   return out
@@ -259,6 +294,79 @@ export function apply(ctx: Context, rawConfig?: Record<string, unknown>): void {
   })
 
   let llmSvc: LlmService | undefined = safeGet<LlmService>(ctx, 'llm')
+  const modelInfoCache = new Map<string, CachedModelCapabilities>()
+  const modelInfoInflight = new Map<string, Promise<CachedModelCapabilities | undefined>>()
+
+  const resolveModelCapabilities = async (
+    provider: string,
+    model: string,
+  ): Promise<CachedModelCapabilities | undefined> => {
+    if (!provider || !model) return undefined
+    const key = `${provider}:${model}`
+    const cached = modelInfoCache.get(key)
+    if (cached) return cached
+    if (!llmSvc || typeof llmSvc.resolveModelInfo !== 'function') return undefined
+    const existing = modelInfoInflight.get(key)
+    if (existing) return existing
+    const pending = (async (): Promise<CachedModelCapabilities | undefined> => {
+      try {
+        const resolved = await llmSvc!.resolveModelInfo!(provider, model)
+        if (!resolved || typeof resolved !== 'object') return undefined
+        const entry: CachedModelCapabilities = {
+          contextWindow: extractContextWindow(resolved),
+          reasoningEfforts: extractReasoningEfforts(resolved, true) ?? [],
+        }
+        modelInfoCache.set(key, entry)
+        return entry
+      } catch {
+        // Fail-open: transient resolveModelInfo errors leave capabilities unknown rather than
+        // falsely classifying the model as non-reasoning.
+        return undefined
+      } finally {
+        modelInfoInflight.delete(key)
+      }
+    })()
+    modelInfoInflight.set(key, pending)
+    return pending
+  }
+
+  const collectPriorityModelKeys = (): Set<string> => {
+    const keys = new Set<string>()
+    const settings = store.getSettings()
+    for (const id of [settings.normalModelId, settings.compactionModelId, settings.localModelId]) {
+      if (id && id.trim()) keys.add(id.trim().toLowerCase())
+    }
+    const active = store.getActiveSession()
+    if (active?.provider && active?.model) {
+      keys.add(`${active.provider}:${active.model}`.toLowerCase())
+    }
+    return keys
+  }
+
+  const enrichCallableModels = async (models: CallableModel[]): Promise<CallableModel[]> => {
+    if (!llmSvc || typeof llmSvc.resolveModelInfo !== 'function' || models.length === 0) {
+      return models
+    }
+    const priorityKeys = collectPriorityModelKeys()
+    const eager = models.length <= 30
+    const toResolve = models.filter((m) => {
+      if (modelInfoCache.has(m.id)) return false
+      if (eager) return true
+      return priorityKeys.has(m.id.toLowerCase()) || priorityKeys.has(m.model.toLowerCase())
+    })
+    if (toResolve.length > 0) {
+      await Promise.allSettled(toResolve.map((m) => resolveModelCapabilities(m.provider, m.model)))
+    }
+    return models.map((m) => {
+      const cap = modelInfoCache.get(m.id)
+      if (!cap) return m
+      return {
+        ...m,
+        contextWindow: cap.contextWindow ?? m.contextWindow,
+        reasoningEfforts: cap.reasoningEfforts,
+      }
+    })
+  }
 
   const getCallableModels = async (): Promise<CallableModel[]> => {
     if (!llmSvc || typeof llmSvc.listModels !== 'function') return []
@@ -271,7 +379,9 @@ export function apply(ctx: Context, rawConfig?: Record<string, unknown>): void {
           if (!p || typeof p.id !== 'string' || !p.id.trim()) continue
           try {
             const models = await llmSvc.listModels(p.id)
-            for (const m of normalizeCallableModels(models, p.id, p.baseUrl ?? null)) {
+            const normalized = normalizeCallableModels(models, p.id, p.baseUrl ?? null, modelInfoCache)
+            const enriched = await enrichCallableModels(normalized)
+            for (const m of enriched) {
               if (!seen.has(m.id)) {
                 seen.add(m.id)
                 all.push(m)
@@ -284,7 +394,7 @@ export function apply(ctx: Context, rawConfig?: Record<string, unknown>): void {
         return all
       }
       const raw = await llmSvc.listModels()
-      return normalizeCallableModels(raw)
+      return enrichCallableModels(normalizeCallableModels(raw, undefined, undefined, modelInfoCache))
     } catch (err) {
       tracker.record('llm.listModels', err)
       return []
@@ -401,12 +511,26 @@ export function apply(ctx: Context, rawConfig?: Record<string, unknown>): void {
           pricing,
           settings,
         })
+        const optProvider = typeof options.provider === 'string' ? options.provider : ''
+        const optModel = typeof options.model === 'string' ? options.model : ''
+        if (optProvider && optModel && !modelInfoCache.has(`${optProvider}:${optModel}`)) {
+          void resolveModelCapabilities(optProvider, optModel)
+        }
+        const routeModels = cachedCallableModels.map((m) => {
+          const cap = modelInfoCache.get(m.id)
+          if (!cap) return m
+          return {
+            ...m,
+            contextWindow: cap.contextWindow ?? m.contextWindow,
+            reasoningEfforts: cap.reasoningEfforts,
+          }
+        })
         return decideCompactionRoute({
           options,
           warmthState: warmth.state,
           estimatedContextTokens: session?.lastContextTokens ?? 0,
           settings,
-          callableModels: cachedCallableModels,
+          callableModels: routeModels,
         })
       },
       getRuntime: () => llmSvc,
@@ -439,6 +563,10 @@ export function apply(ctx: Context, rawConfig?: Record<string, unknown>): void {
         if (store.getSettings().uiMode === 'off') return
         const parsed = extractUsageFromEvent(arg1, arg2, lastKnownRoutes)
         if (!parsed) return
+
+        if (parsed.provider && parsed.model && !modelInfoCache.has(`${parsed.provider}:${parsed.model}`)) {
+          void resolveModelCapabilities(parsed.provider, parsed.model)
+        }
 
         const nowMs = Date.now()
         const settings = store.getSettings()
