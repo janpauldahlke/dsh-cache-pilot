@@ -5,7 +5,7 @@
 - **Date:** 2026-12-14
 - **Target Repo:** `dsh-cache-pilot`
 - **Incident Reference:** `issue-2026-12-14T00-03-48-236Z-p0-read-image-history-eviction-b` (+ addendum `issue-2026-12-14T00-05-42-162Z`)
-- **Status:** Proposed
+- **Status:** Implemented (`v0.2.0`, commit `23ed344`)
 
 ---
 
