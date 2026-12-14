@@ -112,11 +112,13 @@ describe('host face (lib/index.js)', () => {
 
       apply(makeCtx())
 
-      assert.equal(routes.size, 4)
+      assert.equal(routes.size, 6)
       assert.ok(routes.has('/api/cache-pilot/health'))
       assert.ok(routes.has('/api/cache-pilot/state'))
       assert.ok(routes.has('/api/cache-pilot/settings'))
       assert.ok(routes.has('/api/cache-pilot/sync'))
+      assert.ok(routes.has('/api/cache-pilot/guard/override'))
+      assert.ok(routes.has('/api/cache-pilot/compaction-override'))
 
       // 1. GET /health
       const resHealth = makeMockRes()
@@ -542,6 +544,242 @@ describe('host face (lib/index.js)', () => {
       )
       assert.equal(dispatchedStreams.length, 1)
       assert.equal(dispatchedStreams[0].reasoningEffort, 'off')
+
+      for (const d of disposers) d()
+    } finally {
+      if (prevDir === undefined) delete process.env.DSH_CACHE_PILOT_DIR
+      else process.env.DSH_CACHE_PILOT_DIR = prevDir
+      if (prevNoSync === undefined) delete process.env.DSH_CACHE_PILOT_NO_AUTO_SYNC
+      else process.env.DSH_CACHE_PILOT_NO_AUTO_SYNC = prevNoSync
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('enforces Runaway Guard in llm/stream (non-retryable), allows /compact & override, and runs Autopilot on agent/pre-step', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'dsh-cache-pilot-guard-host-'))
+    const prevDir = process.env.DSH_CACHE_PILOT_DIR
+    const prevNoSync = process.env.DSH_CACHE_PILOT_NO_AUTO_SYNC
+    process.env.DSH_CACHE_PILOT_DIR = tmp
+    process.env.DSH_CACHE_PILOT_NO_AUTO_SYNC = '1'
+
+    try {
+      const routes = new Map()
+      const listeners = new Map()
+      const disposers = []
+      const dispatchedStreams = []
+      const compactCalls = []
+
+      const llmSvc = {
+        async listModels() {
+          return [
+            {
+              provider: 'openrouter',
+              model: 'google/gemini-4-neon:floor',
+              label: 'Neon',
+              contextWindow: 1_000_000,
+              reasoning: { efforts: [{ id: 'off' }, { id: 'low' }] },
+            },
+            {
+              provider: 'llama-local',
+              model: 'qwen3.8-27b',
+              label: 'Local Qwen',
+              contextWindow: 262_144,
+            },
+          ]
+        },
+        stream(opts) {
+          dispatchedStreams.push(opts)
+          return (async function* () {
+            yield { type: 'done' }
+          })()
+        },
+      }
+
+      const compactionSvc = {
+        async compactIfNeeded(agent, trigger, signal) {
+          compactCalls.push({ agent, trigger, signal })
+          return { compactionId: 'c-1' }
+        },
+      }
+
+      const webServer = {
+        register(route) {
+          routes.set(route.path, route.handler)
+          return () => routes.delete(route.path)
+        },
+      }
+
+      const makeCtx = () => ({
+        get(key) {
+          if (key === 'llm') return llmSvc
+          if (key === 'webServer') return webServer
+          if (key === 'compaction') return compactionSvc
+          return undefined
+        },
+        effect(fn) {
+          const d = fn()
+          disposers.push(d)
+          return d
+        },
+        inject(_deps, cb) {
+          cb(makeCtx())
+          return () => {}
+        },
+        on(event, fn, opts) {
+          assert.equal(opts?.global, true, `${event} must be registered with { global: true }`)
+          listeners.set(event, fn)
+          return () => listeners.delete(event)
+        },
+      })
+
+      apply(makeCtx())
+
+      // Configure local model & enable Autopilot
+      const resCfg = makeMockRes()
+      await routes.get('/api/cache-pilot/settings')(
+        makeMockReq('POST', '/api/cache-pilot/settings?sessionId=sess-g', {
+          controlMode: 'auto',
+          policy: 'local-first',
+          localModelId: 'llama-local:qwen3.8-27b',
+          guardEnabled: true,
+        }),
+        resCfg,
+      )
+      assert.equal(resCfg.result.statusCode, 200)
+
+      // Seed session at 220k tokens (> EOQ activeThresholdTokens)
+      const sessionListener = listeners.get('session/event')
+      const mockSession = { id: 'sess-g', header: { id: 'sess-g', cwd: '/tmp/repo' } }
+      sessionListener(mockSession, {
+        type: 'step/start',
+        data: { route: { provider: 'openrouter', model: 'google/gemini-4-neon:floor' } },
+      })
+      sessionListener(mockSession, {
+        type: 'assistant/message',
+        data: {
+          usage: { inputTokens: 20_000, cacheReadTokens: 200_000, outputTokens: 1_000 },
+        },
+      })
+
+      // 1. Autopilot triggers compactIfNeeded on agent/pre-step when context >= activeThresholdTokens
+      const preStep = listeners.get('agent/pre-step')
+      let preStepNextCalled = 0
+      await preStep(
+        { agent: { session: mockSession }, signal: new AbortController().signal },
+        () => {
+          preStepNextCalled += 1
+          return { continue: true }
+        },
+      )
+      assert.equal(preStepNextCalled, 1)
+      assert.equal(compactCalls.length, 1)
+      assert.equal(compactCalls[0].trigger, 'context-overflow')
+
+      // Cooldown prevents immediate repeat compaction on next step
+      await preStep(
+        { agent: { session: mockSession }, signal: new AbortController().signal },
+        () => ({ continue: true }),
+      )
+      assert.equal(compactCalls.length, 1)
+
+      // 2. One-shot next-compaction override forces local model and auto-resets to 'auto'
+      const resOv = makeMockRes()
+      await routes.get('/api/cache-pilot/compaction-override')(
+        makeMockReq('POST', '/api/cache-pilot/compaction-override?sessionId=sess-g', { mode: 'local' }),
+        resOv,
+      )
+      assert.equal(resOv.result.statusCode, 200)
+      assert.equal(resOv.result.json.nextCompactionOverride, 'local')
+
+      const streamHandler = listeners.get('llm/stream')
+      streamHandler.call(
+        llmSvc,
+        Object.freeze({
+          purpose: 'compaction',
+          sessionId: 'sess-g',
+          provider: 'openrouter',
+          model: 'google/gemini-4-neon:floor',
+          messages: Object.freeze([]),
+        }),
+        () => {
+          throw new Error('expected compaction rewrite')
+        },
+      )
+      assert.equal(dispatchedStreams.length, 1)
+      assert.equal(dispatchedStreams[0].provider, 'llama-local')
+      assert.equal(dispatchedStreams[0].model, 'qwen3.8-27b')
+
+      // Override auto-cleared back to 'auto'
+      const resAfterCompact = makeMockRes()
+      await routes.get('/api/cache-pilot/state')(
+        makeMockReq('GET', '/api/cache-pilot/state?sessionId=sess-g'),
+        resAfterCompact,
+      )
+      assert.equal(resAfterCompact.result.json.nextCompactionOverride, 'auto')
+
+      // 3. Emit image/offload on 220k paid context -> trips guard -> non-compaction llm/stream throws ABORTED
+      sessionListener(mockSession, { type: 'image/offload', data: { targets: [{ seq: 1, imageIndexes: [0] }] } })
+
+      assert.throws(
+        () =>
+          streamHandler.call(
+            llmSvc,
+            Object.freeze({
+              sessionId: 'sess-g',
+              provider: 'openrouter',
+              model: 'google/gemini-4-neon:floor',
+              messages: Object.freeze([]),
+            }),
+            () => {
+              throw new Error('must not reach next() when guard tripped')
+            },
+          ),
+        (err) => err?.code === 'ABORTED' && err?.retryable === false && err?.trip?.kind === 'image_offload',
+      )
+
+      // Compaction is STILL allowed while guard is tripped (recovery escape valve)
+      let compactAllowed = 0
+      streamHandler.call(
+        llmSvc,
+        Object.freeze({
+          purpose: 'compaction',
+          sessionId: 'sess-g',
+          provider: 'openrouter',
+          model: 'google/gemini-4-neon:floor',
+          messages: Object.freeze([]),
+        }),
+        () => {
+          compactAllowed += 1
+          return (async function* () { yield { type: 'done' } })()
+        },
+      )
+      assert.ok(compactAllowed === 1 || dispatchedStreams.length >= 2)
+
+      // 4. POST /api/cache-pilot/guard/override clears trip and allows normal llm/stream again
+      const resGuardOv = makeMockRes()
+      await routes.get('/api/cache-pilot/guard/override')(
+        makeMockReq('POST', '/api/cache-pilot/guard/override?sessionId=sess-g', { extraUsd: 5 }),
+        resGuardOv,
+      )
+      assert.equal(resGuardOv.result.statusCode, 200)
+      assert.equal(resGuardOv.result.json.guard.tripped, null)
+      assert.equal(resGuardOv.result.json.guard.overrideGrantUsd, 5)
+
+      let resumedNext = 0
+      streamHandler.call(
+        llmSvc,
+        Object.freeze({
+          sessionId: 'sess-g',
+          provider: 'openrouter',
+          model: 'google/gemini-4-neon:floor',
+          messages: Object.freeze([]),
+        }),
+        () => {
+          resumedNext += 1
+          return (async function* () { yield { type: 'done' } })()
+        },
+      )
+      assert.equal(resumedNext, 1)
 
       for (const d of disposers) d()
     } finally {

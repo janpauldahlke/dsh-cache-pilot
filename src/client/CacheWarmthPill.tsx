@@ -35,7 +35,8 @@ export function CacheWarmthPill({ onOpen, sessionId }: CacheWarmthPillProps): Re
   if (!state) return null
   if (state.settings.uiMode === 'headless' || state.settings.uiMode === 'off') return null
 
-  const { warmth, activeSession, rollingWeekendUsd, settings } = state
+  const { warmth, activeSession, rollingWeekendUsd, settings, guard } = state
+  const isTripped = Boolean(guard?.tripped)
   const liveIdleSec =
     activeSession?.lastRequestAt != null
       ? Math.max(warmth.idleSec, Math.floor((nowMs - activeSession.lastRequestAt) / 1000))
@@ -73,6 +74,7 @@ export function CacheWarmthPill({ onOpen, sessionId }: CacheWarmthPillProps): Re
       : liveState === 'amber' && warmth.warmCompactUsd > 0
         ? `${t.warmth.warmCompact}: ~${formatUsd(warmth.warmCompactUsd)}`
         : '',
+    isTripped && guard?.tripped ? `${t.guard.trippedTitle}: ${guard.tripped.message}` : '',
     hintText,
   ].filter(Boolean)
 
@@ -102,8 +104,12 @@ export function CacheWarmthPill({ onOpen, sessionId }: CacheWarmthPillProps): Re
         whiteSpace: 'nowrap',
         padding: '1px 8px',
         borderRadius: 999,
-        border: '1px solid color-mix(in srgb, currentColor 22%, transparent)',
-        background: 'color-mix(in srgb, currentColor 6%, transparent)',
+        border: isTripped
+          ? '1px solid #dc2626'
+          : '1px solid color-mix(in srgb, currentColor 22%, transparent)',
+        background: isTripped
+          ? 'color-mix(in srgb, #dc2626 16%, transparent)'
+          : 'color-mix(in srgb, currentColor 6%, transparent)',
         color: 'inherit',
         fontVariantNumeric: 'tabular-nums',
         cursor: canOpenPane ? 'pointer' : 'default',
@@ -115,13 +121,17 @@ export function CacheWarmthPill({ onOpen, sessionId }: CacheWarmthPillProps): Re
           width: 7,
           height: 7,
           borderRadius: '50%',
-          background: dot,
+          background: isTripped ? '#dc2626' : dot,
           display: 'inline-block',
-          boxShadow: liveState === 'green' || liveState === 'blue' ? `0 0 5px ${dot}` : 'none',
+          boxShadow: isTripped
+            ? '0 0 6px #dc2626'
+            : liveState === 'green' || liveState === 'blue'
+              ? `0 0 5px ${dot}`
+              : 'none',
           flexShrink: 0,
         }}
       />
-      <span>{stateLabel}</span>
+      <span>{isTripped ? t.guard.trippedBadge : stateLabel}</span>
       <span style={{ opacity: 0.72 }}>{formatUsd(sessionUsd)}</span>
       <span style={{ opacity: 0.58, fontSize: 10.5 }}>{tierShort}{extraTag}</span>
     </button>

@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
-import type { CachePilotSettings, CachePilotStateDto } from '../shared/types.ts'
+import type {
+  CachePilotSettings,
+  CachePilotStateDto,
+  NextCompactionOverride,
+} from '../shared/types.ts'
 
 export interface UseCachePilotOptions {
   /** Optional local clock tick in ms (e.g. 5000 for DockPill). Default 0 = disabled (0 idle re-renders). */
@@ -15,6 +19,8 @@ export interface UseCachePilotResult {
   readonly refresh: () => Promise<void>
   readonly updateSettings: (patch: Partial<CachePilotSettings>) => Promise<void>
   readonly syncPricing: (force?: boolean) => Promise<void>
+  readonly overrideGuard: (extraUsd?: number) => Promise<void>
+  readonly setNextCompactionOverride: (mode: NextCompactionOverride) => Promise<void>
 }
 
 const POLL_MS = 5_000
@@ -221,6 +227,50 @@ export function useCachePilot(
     [bucket, stateUrl],
   )
 
+  const overrideGuard = useCallback(
+    async (extraUsd = 5) => {
+      try {
+        const url = sessionId
+          ? `/api/cache-pilot/guard/override?sessionId=${encodeURIComponent(sessionId)}`
+          : '/api/cache-pilot/guard/override'
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify({ sessionId: sessionId ?? undefined, extraUsd }),
+        })
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        const dto = (await res.json()) as CachePilotStateDto
+        applyDto(bucket, dto)
+      } catch (err) {
+        bucket.error = err instanceof Error ? err.message : String(err)
+        notify(bucket)
+      }
+    },
+    [bucket, sessionId],
+  )
+
+  const setNextCompactionOverride = useCallback(
+    async (mode: NextCompactionOverride) => {
+      try {
+        const url = sessionId
+          ? `/api/cache-pilot/compaction-override?sessionId=${encodeURIComponent(sessionId)}`
+          : '/api/cache-pilot/compaction-override'
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify({ mode }),
+        })
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        const dto = (await res.json()) as CachePilotStateDto
+        applyDto(bucket, dto)
+      } catch (err) {
+        bucket.error = err instanceof Error ? err.message : String(err)
+        notify(bucket)
+      }
+    },
+    [bucket, sessionId],
+  )
+
   return {
     state: bucket.state,
     loading: bucket.loading,
@@ -230,5 +280,7 @@ export function useCachePilot(
     refresh,
     updateSettings,
     syncPricing,
+    overrideGuard,
+    setNextCompactionOverride,
   }
 }

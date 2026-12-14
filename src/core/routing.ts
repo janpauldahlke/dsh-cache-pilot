@@ -2,6 +2,7 @@ import type {
   CachePilotSettings,
   CallableModel,
   CompactionRouteDecision,
+  NextCompactionOverride,
   WarmthState,
 } from '../shared/types.ts'
 
@@ -28,6 +29,8 @@ export interface DecideRouteInput {
     'policy' | 'normalModelId' | 'compactionModelId' | 'localModelId' | 'localContextBudgetTokens'
   >
   readonly callableModels: readonly CallableModel[]
+  /** Optional one-shot UI override for the next compaction call (`'auto'` = follow policy). */
+  readonly nextCompactionOverride?: NextCompactionOverride
 }
 
 function findCallableById(
@@ -143,6 +146,18 @@ export function decideCompactionRoute(input: DecideRouteInput): CompactionRouteD
       targetReasoningEffort: resolveTargetReasoningEffort(targetCallable, sameModel),
       reason,
     }
+  }
+
+  // One-shot UI override takes precedence over policy when explicitly selected
+  const override = input.nextCompactionOverride ?? 'auto'
+  if (override === 'local' && localTarget && fitsContextWindow(localTarget, ctxTokens)) {
+    return makeDecision(localTarget.provider, localTarget.model, localTarget, 'override-local')
+  }
+  if (override === 'cheap' && cheapTarget && fitsContextWindow(cheapTarget, ctxTokens)) {
+    return makeDecision(cheapTarget.provider, cheapTarget.model, cheapTarget, 'override-cheap')
+  }
+  if (override === 'self') {
+    return makeDecision(origProvider, origModel, origCallable, 'override-self')
   }
 
   if (settings.policy === 'local-first') {

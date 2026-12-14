@@ -53,7 +53,22 @@
     "compactionModel": "Günstiges Compaction-Modell",
     "localModel": "Lokales Modell",
     "autoDetect": "Auto (aktive Sitzung)",
-    "none": "Keines konfiguriert"
+    "none": "Keines konfiguriert",
+    "nextCompaction": "Nächste Compaction steuern (einmalig)",
+    "nextAuto": "Strategie",
+    "nextLocal": "Lokal 0 $",
+    "nextCheap": "Günstig",
+    "nextSelf": "Selbst"
+  },
+  "guard": {
+    "title": "Runaway-Schutzschalter",
+    "trippedBadge": "STOPP",
+    "trippedTitle": "Schutzschalter ausgelöst",
+    "resumeOverride": "Fortsetzen (+5 $ für Zug)",
+    "enabled": "Aktiv",
+    "disabled": "Pausiert",
+    "turnCap": "Zug-Limit ($)",
+    "sessionCap": "Sitzungs-Limit ($)"
   },
   "catalog": {
     "title": "Empfohlene :floor-Modelle (Nur Lesen)",

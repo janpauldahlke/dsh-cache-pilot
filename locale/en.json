@@ -53,7 +53,22 @@
     "compactionModel": "Cheap Compaction Model",
     "localModel": "Local Model",
     "autoDetect": "Auto (active session)",
-    "none": "None configured"
+    "none": "None configured",
+    "nextCompaction": "Steer Next Compaction (one-shot)",
+    "nextAuto": "Policy",
+    "nextLocal": "Local $0",
+    "nextCheap": "Cheap",
+    "nextSelf": "Self"
+  },
+  "guard": {
+    "title": "Runaway Circuit Breaker",
+    "trippedBadge": "GUARD",
+    "trippedTitle": "Runaway Guard Tripped",
+    "resumeOverride": "Resume (+$5 this turn)",
+    "enabled": "Active",
+    "disabled": "Paused",
+    "turnCap": "Turn Cap ($)",
+    "sessionCap": "Session Cap ($)"
   },
   "catalog": {
     "title": "Recommended :floor Models (Read-Only)",

@@ -2,11 +2,13 @@ import type {
   CachePilotSettings,
   CompactionPolicy,
   ControlMode,
+  NextCompactionOverride,
   UiMode,
 } from '../shared/types.ts'
 
 export const UI_MODES: readonly UiMode[] = ['off', 'headless', 'pill', 'full']
 export const COMPACTION_POLICIES: readonly CompactionPolicy[] = ['smart-auto', 'local-first', 'pinned']
+export const NEXT_COMPACTION_OVERRIDES: readonly NextCompactionOverride[] = ['auto', 'local', 'cheap', 'self']
 export const CONTROL_MODES: readonly ControlMode[] = ['manual', 'auto']
 
 export const DEFAULT_SETTINGS: CachePilotSettings = Object.freeze({
@@ -22,6 +24,9 @@ export const DEFAULT_SETTINGS: CachePilotSettings = Object.freeze({
   weekendBudgetUsd: 20,
   warmAmberSec: 150,
   warmRedSec: 240,
+  guardEnabled: true,
+  maxTurnSpendUsd: 3,
+  maxSessionSpendUsd: 15,
 })
 
 export class ConfigValidationError extends Error {
@@ -70,6 +75,20 @@ export function resolveSettings(raw?: Record<string, unknown> | Partial<CachePil
       ? Math.round(src.weekendBudgetUsd * 100) / 100
       : DEFAULT_SETTINGS.weekendBudgetUsd
 
+  const guardEnabled = typeof src.guardEnabled === 'boolean' ? src.guardEnabled : DEFAULT_SETTINGS.guardEnabled
+
+  const maxTurnSpendUsd =
+    typeof src.maxTurnSpendUsd === 'number' && Number.isFinite(src.maxTurnSpendUsd) && src.maxTurnSpendUsd >= 0
+      ? Math.min(1_000, Math.round(src.maxTurnSpendUsd * 100) / 100)
+      : DEFAULT_SETTINGS.maxTurnSpendUsd
+
+  const maxSessionSpendUsd =
+    typeof src.maxSessionSpendUsd === 'number' &&
+    Number.isFinite(src.maxSessionSpendUsd) &&
+    src.maxSessionSpendUsd >= 0
+      ? Math.min(10_000, Math.round(src.maxSessionSpendUsd * 100) / 100)
+      : DEFAULT_SETTINGS.maxSessionSpendUsd
+
   return {
     uiMode: isOneOf(src.uiMode, UI_MODES) ? src.uiMode : DEFAULT_SETTINGS.uiMode,
     policy: isOneOf(src.policy, COMPACTION_POLICIES) ? src.policy : DEFAULT_SETTINGS.policy,
@@ -84,6 +103,9 @@ export function resolveSettings(raw?: Record<string, unknown> | Partial<CachePil
     weekendBudgetUsd,
     warmAmberSec,
     warmRedSec,
+    guardEnabled,
+    maxTurnSpendUsd,
+    maxSessionSpendUsd,
   }
 }
 
@@ -205,6 +227,37 @@ export function validateSettingsPatch(
 
   if ((next.warmRedSec as number) <= (next.warmAmberSec as number)) {
     throw new ConfigValidationError('warmRedSec', 'must be strictly greater than warmAmberSec')
+  }
+
+  if ('guardEnabled' in patch) {
+    if (typeof patch.guardEnabled !== 'boolean') {
+      throw new ConfigValidationError('guardEnabled', 'must be a boolean')
+    }
+    next.guardEnabled = patch.guardEnabled
+  }
+
+  if ('maxTurnSpendUsd' in patch) {
+    if (
+      typeof patch.maxTurnSpendUsd !== 'number' ||
+      !Number.isFinite(patch.maxTurnSpendUsd) ||
+      patch.maxTurnSpendUsd < 0 ||
+      patch.maxTurnSpendUsd > 1_000
+    ) {
+      throw new ConfigValidationError('maxTurnSpendUsd', 'must be between 0 and 1000')
+    }
+    next.maxTurnSpendUsd = Math.round(patch.maxTurnSpendUsd * 100) / 100
+  }
+
+  if ('maxSessionSpendUsd' in patch) {
+    if (
+      typeof patch.maxSessionSpendUsd !== 'number' ||
+      !Number.isFinite(patch.maxSessionSpendUsd) ||
+      patch.maxSessionSpendUsd < 0 ||
+      patch.maxSessionSpendUsd > 10_000
+    ) {
+      throw new ConfigValidationError('maxSessionSpendUsd', 'must be between 0 and 10000')
+    }
+    next.maxSessionSpendUsd = Math.round(patch.maxSessionSpendUsd * 100) / 100
   }
 
   return resolveSettings(next)

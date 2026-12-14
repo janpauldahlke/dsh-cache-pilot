@@ -1,13 +1,43 @@
 export const PLUGIN_NAME = 'dsh-cache-pilot' as const
-export const PLUGIN_VERSION = '0.1.2' as const
+export const PLUGIN_VERSION = '0.2.0' as const
 
 export type UiMode = 'off' | 'headless' | 'pill' | 'full'
 export type CompactionPolicy = 'smart-auto' | 'local-first' | 'pinned'
+export type NextCompactionOverride = 'auto' | 'local' | 'cheap' | 'self'
 export type ControlMode = 'manual' | 'auto'
 export type WarmthState = 'green' | 'amber' | 'red' | 'blue'
 export type PricingTier = 'flex' | 'standard' | 'local'
 export type PricingSource = 'live' | 'fallback' | 'local'
 export type WarmthActionHint = 'hot' | 'compact-warm' | 'compact-cheap' | 'continue' | 'local'
+export type GuardTriggerKind =
+  | 'turn_spend'
+  | 'session_spend'
+  | 'image_offload'
+  | 'cache_collapse'
+  | 'duplicate_read_image'
+
+export interface GuardTripInfo {
+  readonly kind: GuardTriggerKind
+  readonly message: string
+  readonly trippedAt: number
+  readonly turnSpendUsd: number
+  readonly sessionSpendUsd: number
+  readonly offloadCount: number
+  readonly readImageCount: number
+  readonly lastCacheHitRatio: number | null
+}
+
+export interface SessionGuardSnapshot {
+  readonly enabled: boolean
+  readonly tripped: GuardTripInfo | null
+  readonly turnSpendUsd: number
+  readonly turnBudgetUsd: number
+  readonly sessionBudgetUsd: number
+  readonly offloadCount: number
+  readonly readImageCount: number
+  readonly consecutiveCollapseSteps: number
+  readonly overrideGrantUsd: number
+}
 
 export interface ModelPricing {
   readonly id: string
@@ -65,6 +95,9 @@ export interface CachePilotSettings {
   readonly weekendBudgetUsd: number
   readonly warmAmberSec: number
   readonly warmRedSec: number
+  readonly guardEnabled: boolean
+  readonly maxTurnSpendUsd: number
+  readonly maxSessionSpendUsd: number
 }
 
 export interface EmaStats {
@@ -155,6 +188,9 @@ export interface CompactionRouteDecision {
     | 'local-spillover'
     | 'pinned'
     | 'pinned-overflow-fallback'
+    | 'override-local'
+    | 'override-cheap'
+    | 'override-self'
 }
 
 export interface ObserverErrorRecordDto {
@@ -190,5 +226,7 @@ export interface CachePilotStateDto {
   readonly rollingWeekendUsd: number
   readonly ema: EmaStats
   readonly optimum: OptimumResult
+  readonly guard: SessionGuardSnapshot
+  readonly nextCompactionOverride: NextCompactionOverride
   readonly observerErrors: number
 }

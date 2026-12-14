@@ -2,22 +2,32 @@ import type { Context, LlmModelDescriptor, LlmService, WebServerService } from '
 import {
   PLUGIN_NAME,
   PLUGIN_VERSION,
+  RunawayGuardError,
+  applyGuardOverride,
   calculateUsageCost,
   computeOptimum,
   computeWarmthSnapshot,
   createCompactionRouterHandler,
+  createInitialGuardState,
   decideCompactionRoute,
   detectPricingTier,
   findMissingRecommendations,
   isLocalProvider,
+  onGuardImageOffload,
+  onGuardToolCall,
+  onGuardUsageStep,
+  onGuardUserMessage,
   resolveModelPricing,
+  toGuardSnapshot,
   updateCompactionOutputEma,
   updateEmaStats,
   type GenerateOptionsLike,
+  type SessionGuardState,
 } from '../core/index.ts'
 import type {
   CachePilotStateDto,
   CallableModel,
+  NextCompactionOverride,
   SessionTelemetry,
 } from '../shared/types.ts'
 import {
@@ -463,6 +473,9 @@ export function apply(ctx: Context, rawConfig?: Record<string, unknown>): void {
       settings,
     })
 
+    const guardSid = activeSession?.sessionId ?? (preferredSessionId?.trim() || 'default')
+    const guard = toGuardSnapshot(getGuardState(guardSid), settings)
+
     return {
       plugin: PLUGIN_NAME,
       version: PLUGIN_VERSION,
@@ -477,11 +490,26 @@ export function apply(ctx: Context, rawConfig?: Record<string, unknown>): void {
       rollingWeekendUsd: store.getRollingWeekendUsd(nowMs),
       ema,
       optimum,
+      guard,
+      nextCompactionOverride,
       observerErrors: tracker.snapshot().observerErrors,
     }
   }
 
-  // 1. Optional `llm` service + global `llm/stream` Smart Compaction Router
+  const guardStates = new Map<string, SessionGuardState>()
+  const getGuardState = (sid: string): SessionGuardState => {
+    let s = guardStates.get(sid)
+    if (!s) {
+      s = createInitialGuardState()
+      guardStates.set(sid, s)
+    }
+    return s
+  }
+
+  let nextCompactionOverride: NextCompactionOverride = 'auto'
+  const lastAutoCompactAt = new Map<string, number>()
+
+  // 1. Optional `llm` service + global `llm/stream` Smart Compaction Router & Runaway Guard
   const compactionStartedAt = new Map<string, number>()
 
   withOptionalService<LlmService>(ctx, 'llm', (innerCtx, svc) => {
@@ -531,7 +559,18 @@ export function apply(ctx: Context, rawConfig?: Record<string, unknown>): void {
           estimatedContextTokens: session?.lastContextTokens ?? 0,
           settings,
           callableModels: routeModels,
+          nextCompactionOverride,
         })
+      },
+      onDecision: (decision) => {
+        if (
+          nextCompactionOverride !== 'auto' &&
+          (decision.reason === 'override-local' ||
+            decision.reason === 'override-cheap' ||
+            decision.reason === 'override-self')
+        ) {
+          nextCompactionOverride = 'auto'
+        }
       },
       getRuntime: () => llmSvc,
       onWarn: (msg) => tracker.record('llm/stream', msg),
@@ -544,8 +583,20 @@ export function apply(ctx: Context, rawConfig?: Record<string, unknown>): void {
         options: GenerateOptionsLike,
         next: () => AsyncIterable<unknown>,
       ) {
-        if (store.getSettings().uiMode === 'off') {
+        const settings = store.getSettings()
+        if (settings.uiMode === 'off') {
           return next()
+        }
+        // Runaway circuit breaker: never block compaction (so /compact stays available as recovery)
+        if (settings.guardEnabled && options && options.purpose !== 'compaction') {
+          const sid =
+            (typeof options.sessionId === 'string' && options.sessionId.trim()) ||
+            store.getActiveSession(null)?.sessionId ||
+            'default'
+          const tripped = guardStates.get(sid)?.tripped ?? null
+          if (tripped) {
+            throw new RunawayGuardError(tripped)
+          }
         }
         return streamHandler.call(this, options, next)
       },
@@ -554,13 +605,149 @@ export function apply(ctx: Context, rawConfig?: Record<string, unknown>): void {
     innerCtx.effect(() => disposeStream, `${PLUGIN_NAME}: llm/stream`)
   })
 
-  // 2. Global `session/event` passive telemetry + online EMA calibration
+  // 1b. Autopilot (`controlMode === 'auto'`) — trigger compaction at EOQ activeThresholdTokens on `agent/pre-step`
+  const disposePreStep = ctx.on(
+    'agent/pre-step',
+    async (payload: unknown, next: () => unknown) => {
+      try {
+        const settings = store.getSettings()
+        if (settings.uiMode !== 'off' && settings.controlMode === 'auto') {
+          const p = (payload && typeof payload === 'object' ? payload : null) as {
+            agent?: { session?: unknown }
+            signal?: AbortSignal
+          } | null
+          const agent = p?.agent
+          const signal = p?.signal
+          if (agent && !signal?.aborted) {
+            const meta = extractSessionMeta(agent.session)
+            const sid = meta.sessionId
+            const session = sid ? store.getSession(sid) : null
+            if (sid && session && session.lastContextTokens > 0) {
+              const nowMs = Date.now()
+              const lastAuto = lastAutoCompactAt.get(sid) ?? 0
+              if (nowMs - lastAuto >= 30_000) {
+                const pricingCache = store.getPricingCache()
+                const normalPricing = resolveModelPricing(session.provider, session.model, pricingCache.models)
+                let compactionPricing = null
+                if (settings.compactionModelId) {
+                  const idx = settings.compactionModelId.indexOf(':')
+                  const cp = idx > 0 ? settings.compactionModelId.slice(0, idx) : 'openrouter'
+                  const cm = idx > 0 ? settings.compactionModelId.slice(idx + 1) : settings.compactionModelId
+                  compactionPricing = resolveModelPricing(cp, cm, pricingCache.models)
+                }
+                const optimum = computeOptimum({
+                  normalPricing,
+                  compactionPricing,
+                  ema: store.getEma(),
+                  settings,
+                })
+                if (session.lastContextTokens >= optimum.activeThresholdTokens) {
+                  const compactionSvc = safeGet<{
+                    compactIfNeeded?: (
+                      a: unknown,
+                      trigger: 'pressure' | 'context-overflow',
+                      sig?: AbortSignal,
+                    ) => Promise<unknown>
+                  }>(ctx, 'compaction')
+                  if (compactionSvc && typeof compactionSvc.compactIfNeeded === 'function') {
+                    lastAutoCompactAt.set(sid, nowMs)
+                    await compactionSvc.compactIfNeeded(agent, 'context-overflow', signal)
+                  }
+                }
+              }
+            }
+          }
+        }
+      } catch (err) {
+        tracker.record('agent/pre-step', err)
+      }
+      return next()
+    },
+    { global: true },
+  )
+  ctx.effect(() => disposePreStep, `${PLUGIN_NAME}: agent/pre-step`)
+
+  // 2. Global `session/event` passive telemetry, Runaway Guard observation & online EMA calibration
   const lastKnownRoutes = new Map<string, { provider: string; model: string }>()
   const disposeSessionEvent = ctx.on(
     'session/event',
     (arg1: unknown, arg2?: unknown) => {
       try {
-        if (store.getSettings().uiMode === 'off') return
+        const settings = store.getSettings()
+        if (settings.uiMode === 'off') return
+
+        // Observe non-usage lifecycle events for the Runaway Circuit Breaker
+        const hasTwoArgs = arg2 !== undefined && arg2 !== null && typeof arg2 === 'object'
+        const sessionMeta = hasTwoArgs
+          ? extractSessionMeta(arg1)
+          : { sessionId: null, cwd: null, provider: null, model: null }
+        const rawEv = (hasTwoArgs ? arg2 : arg1) as Record<string, unknown> | null
+        if (rawEv && typeof rawEv === 'object') {
+          const evType = typeof rawEv.type === 'string' ? rawEv.type : ''
+          const data = (rawEv.data && typeof rawEv.data === 'object' ? rawEv.data : null) as Record<
+            string,
+            unknown
+          > | null
+          const msg = (data ?? rawEv) as Record<string, unknown>
+          const sid =
+            sessionMeta.sessionId ||
+            (typeof rawEv.sessionId === 'string' && rawEv.sessionId) ||
+            (typeof msg.sessionId === 'string' && msg.sessionId) ||
+            'default'
+
+          if (evType === 'user/message') {
+            guardStates.set(sid, onGuardUserMessage(getGuardState(sid)))
+          } else if (evType === 'image/offload') {
+            const existing = store.getSession(sid)
+            const route = lastKnownRoutes.get(sid)
+            const provider = existing?.provider ?? route?.provider ?? 'openrouter'
+            guardStates.set(
+              sid,
+              onGuardImageOffload(getGuardState(sid), {
+                contextTokens: existing?.lastContextTokens ?? 0,
+                isLocal: isLocalProvider(provider),
+                settings,
+                nowMs: Date.now(),
+              }),
+            )
+          } else if (evType === 'tool/call') {
+            const toolName =
+              (typeof msg.name === 'string' && msg.name) ||
+              (typeof rawEv.name === 'string' && rawEv.name) ||
+              (typeof rawEv.tool === 'string' && rawEv.tool) ||
+              ''
+            if (toolName === 'read_image') {
+              let filePath: string | null = null
+              const rawArgs = msg.arguments ?? rawEv.arguments
+              if (typeof rawArgs === 'string') {
+                try {
+                  const parsedArgs = JSON.parse(rawArgs) as Record<string, unknown>
+                  if (typeof parsedArgs.file_path === 'string') filePath = parsedArgs.file_path
+                } catch {
+                  /* ignore malformed partial args */
+                }
+              } else if (rawArgs && typeof rawArgs === 'object') {
+                const fp = (rawArgs as Record<string, unknown>).file_path
+                if (typeof fp === 'string') filePath = fp
+              }
+              const existing = store.getSession(sid)
+              const route = lastKnownRoutes.get(sid)
+              const provider = existing?.provider ?? route?.provider ?? 'openrouter'
+              guardStates.set(
+                sid,
+                onGuardToolCall(getGuardState(sid), {
+                  toolName,
+                  filePath,
+                  contextTokens: existing?.lastContextTokens ?? 0,
+                  isLocal: isLocalProvider(provider),
+                  settings,
+                  nowMs: Date.now(),
+                }),
+              )
+            }
+          }
+        }
+
         const parsed = extractUsageFromEvent(arg1, arg2, lastKnownRoutes)
         if (!parsed) return
 
@@ -569,7 +756,6 @@ export function apply(ctx: Context, rawConfig?: Record<string, unknown>): void {
         }
 
         const nowMs = Date.now()
-        const settings = store.getSettings()
         const pricing = resolveModelPricing(parsed.provider, parsed.model, store.getPricingCache().models)
         const cost = calculateUsageCost(
           {
@@ -610,6 +796,22 @@ export function apply(ctx: Context, rawConfig?: Record<string, unknown>): void {
 
         store.upsertSession(nextSession)
         store.recordSpend(cost.totalCostUsd, nowMs)
+
+        // Update Runaway Circuit Breaker spend & cache-collapse state
+        guardStates.set(
+          parsed.sessionId,
+          onGuardUsageStep(getGuardState(parsed.sessionId), {
+            stepCostUsd: cost.totalCostUsd,
+            sessionTotalCostUsd: nextSession.totalCostUsd,
+            uncachedInputTokens: parsed.uncachedInputTokens,
+            cachedInputTokens: parsed.cachedInputTokens,
+            isCompaction: parsed.isCompaction,
+            wasColdPause,
+            modelSwitched,
+            settings,
+            nowMs,
+          }),
+        )
 
         if (!parsed.isCompaction) {
           const deltaTokens =
@@ -653,6 +855,13 @@ export function apply(ctx: Context, rawConfig?: Record<string, unknown>): void {
       store,
       tracker,
       buildState,
+      onGuardOverride: (sessionId, extraUsd) => {
+        const sid = sessionId?.trim() || store.getActiveSession(null)?.sessionId || 'default'
+        guardStates.set(sid, applyGuardOverride(getGuardState(sid), extraUsd))
+      },
+      onCompactionOverride: (mode) => {
+        nextCompactionOverride = mode
+      },
     })
   })
 
